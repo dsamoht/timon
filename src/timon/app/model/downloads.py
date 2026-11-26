@@ -27,6 +27,7 @@ timon to find.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import tarfile
 import threading
@@ -57,6 +58,10 @@ class DownloadError(Exception):
     """A download that was refused before anything was fetched."""
 
 
+class Damaged(Exception):
+    """What arrived is not the file that was published: short, or not it."""
+
+
 @dataclass(frozen=True)
 class Source:
     """One declared way to get one database, from config.DB_SOURCES.
@@ -75,6 +80,7 @@ class Source:
     install_as: str
     description: str
     note: str             # what sets this build apart from its siblings
+    md5: str | None = None  # None where the publisher gives nothing to check
 
     def destination(self) -> Path:
         """Where it lands. Resolved on each ask, as TIMON_DB_DIR is."""
@@ -109,7 +115,8 @@ def _source(db: str, entry: dict) -> Source:
                   archive=bool(entry.get("archive")),
                   install_as=entry["install_as"],
                   description=entry.get("description", ""),
-                  note=entry.get("note", ""))
+                  note=entry.get("note", ""),
+                  md5=(entry.get("md5") or "").lower() or None)
 
 
 def source(db: str, variant: str | None = None) -> Source | None:
@@ -253,15 +260,31 @@ class Download:
         database timon will offer to a run, and a half-downloaded one would
         be offered exactly the same way.
         """
+        # Hashed on the way through rather than read again afterwards: a
+        # second pass over 11 GB is minutes nobody should wait. Not used as
+        # a security primitive, which is what lets a FIPS-mode Python allow it.
+        digest = hashlib.md5(usedforsecurity=False) if self.source.md5 else None
         with urllib.request.urlopen(self.source.url, timeout=TIMEOUT) as response:
             self.total = int(response.headers.get("Content-Length") or 0)
             with open(part, "wb") as out:
                 while not self._cancel.is_set():
                     chunk = response.read(CHUNK)
                     if not chunk:
-                        return
+                        break
                     out.write(chunk)
+                    if digest is not None:
+                        digest.update(chunk)
                     self.done += len(chunk)
+        if self._cancel.is_set():
+            return
+        # A connection that closes early ends the loop exactly as the end of
+        # the file does; only the count can tell the two apart.
+        if self.total and self.done != self.total:
+            raise Damaged(f"the connection closed after {self.done} of "
+                          f"{self.total} bytes")
+        if digest is not None and digest.hexdigest() != self.source.md5:
+            raise Damaged(f"its MD5 is {digest.hexdigest()}, and the publisher's "
+                          f"is {self.source.md5} — it was not installed")
 
     def _install(self, part: Path, dest: Path, staging: Path) -> None:
         """Put what arrived where timon looks, in one move.
@@ -290,6 +313,12 @@ class Download:
                 # same rule is applied by hand rather than skipped.
                 root = staging.resolve()
                 for member in tar.getmembers():
+                    # A link is how a member reaches outside without naming
+                    # ../ itself, and no database here is published with one.
+                    if not (member.isfile() or member.isdir()):
+                        raise tarfile.TarError(
+                            f"{member.name!r} is a link or a device, which a "
+                            "database has no reason to hold")
                     target = (root / member.name).resolve()
                     if target != root and root not in target.parents:
                         raise tarfile.TarError(

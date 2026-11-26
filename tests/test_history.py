@@ -110,6 +110,46 @@ def test_keys_a_record_does_not_know_about_are_dropped(workspace):
     assert history.load(workspace / "timon_results", "run_1").exp_id == "run_1"
 
 
+# ── what a record may claim ──────────────────────────────────────────────────
+#
+# A record is any file of the right name in a run's folder, so the places it
+# names are held to the folder it was found in.
+
+def rewrite(workspace, **changes):
+    path = history.record_path(workspace / "timon_results", "run_1")
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+
+
+def test_an_identifier_that_climbs_out_of_the_output_folder_names_nothing(workspace):
+    elsewhere = workspace / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / history.RECORD_NAME).write_text(json.dumps({"exp_id": "elsewhere"}))
+    assert history.load(workspace / "timon_results", "../elsewhere") is None
+    assert history.load(workspace / "timon_results", "run_1\n") is None
+
+
+def test_a_record_naming_another_run_is_not_a_run(workspace):
+    started(workspace)
+    rewrite(workspace, exp_id="../../outside")
+    assert history.load(workspace / "timon_results", "run_1") is None
+    assert history.runs(workspace / "timon_results") == []
+
+
+def test_a_record_cannot_send_its_run_or_its_log_somewhere_else(workspace):
+    started(workspace, log="x")
+    rewrite(workspace, out_dir="/tmp/not-here", log=os.path.expanduser("~/.ssh/id_rsa"))
+    run = history.load(workspace / "timon_results", "run_1")
+    folder = workspace / "timon_results" / "run_1"
+    assert os.path.realpath(run.out_dir) == os.path.realpath(folder)
+    assert run.log == live.log_path(folder)
+
+
+def test_a_record_cannot_put_an_option_on_the_command_line(workspace):
+    started(workspace)
+    rewrite(workspace, params={"mode": "reads", "x -c /evil": "1", "-profile": "y"})
+    assert history.load(workspace / "timon_results", "run_1").params == {"mode": "reads"}
+
+
 def test_there_is_no_record_of_a_run_that_never_happened(workspace):
     assert history.load(workspace / "timon_results", "never") is None
     assert history.load(workspace / "timon_results", "") is None

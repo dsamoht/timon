@@ -16,7 +16,20 @@ from collections import Counter
 from .params import parse_number, required_trigger
 from .samples import Unreadable, files_under, holds_data
 
-EXP_ID_RE    = re.compile(r'^[A-Za-z0-9_\-]+$')
+# fullmatch, never match: ``$`` also matches before a trailing newline, and
+# an identifier is a folder name.
+EXP_ID_RE    = re.compile(r'[A-Za-z0-9_\-]+')
+EXP_ID_LEN   = (3, 64)
+
+
+def is_exp_id(value) -> bool:
+    """Whether ``value`` could name a run — the one answer to it.
+
+    Asked of what the form submits and of what a record on disk claims, since
+    an identifier becomes a path inside the output folder either way.
+    """
+    return (isinstance(value, str) and EXP_ID_RE.fullmatch(value) is not None
+            and EXP_ID_LEN[0] <= len(value) <= EXP_ID_LEN[1])
 
 
 def validate_configuration(pipe: dict, exp_id: str, values: dict,
@@ -35,7 +48,7 @@ def validate_configuration(pipe: dict, exp_id: str, values: dict,
 
     if not exp_id:
         errors.append("run identifier is required")
-    elif not EXP_ID_RE.match(exp_id):
+    elif not EXP_ID_RE.fullmatch(exp_id):
         errors.append("run identifier: only letters, digits, hyphens and underscores allowed")
     elif len(exp_id) > 64 or len(exp_id) < 3:
         errors.append("run identifier: min 3 char & max 64 char allowed")

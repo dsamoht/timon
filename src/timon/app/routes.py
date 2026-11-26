@@ -13,7 +13,7 @@ import re
 from flask import (current_app as app, jsonify, render_template, request,
                    send_file)
 
-from . import model, presenters
+from . import gate, model, presenters
 from .. import __release_year__, __version__
 from .model import params as P
 
@@ -80,7 +80,10 @@ def index():
     return render_template("index.html",
                            **presenters.index_view(model.EXPERIMENT, model.engine(),
                                                    model.container(model.EXPERIMENT.profile),
-                                                   __version__, __release_year__))
+                                                   __version__, __release_year__),
+                           # Where a result's bytes are read: behind a key of
+                           # their own rather than the cookie (see gate.py).
+                           raw_base=gate.raw_prefix(app))
 
 
 @app.route("/set_pipeline", methods=["POST"])
@@ -402,8 +405,8 @@ def results_view():
     return jsonify({"ok": True, **presenters.preview_view(preview)})
 
 
-@app.route("/results/raw/<path:rel>")
-def results_raw(rel):
+@app.route("/results/raw/<key>/<path:rel>")
+def results_raw(key, rel):
     """The bytes themselves: what an <img>, an iframe and a download read.
 
     The path is in the URL rather than in a query string so that a report
@@ -413,7 +416,12 @@ def results_raw(rel):
 
     ``download`` is the difference between looking at a figure and saving
     it; everything else about the two is the same request.
+
+    ``key`` is what stands in for the cookie here (gate.py says why), so it
+    is checked before anything else is looked at.
     """
+    if not gate.same(key, gate.raw_key(app)):
+        return jsonify({"ok": False, "error": "not a link to this timon's results"}), 403
     try:
         path = model.results.resolve(_results_root(), rel)
         if path.is_dir():

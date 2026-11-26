@@ -12,6 +12,7 @@ all a pid and a log need to be real.
 
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -132,7 +133,10 @@ def test_a_reopened_run_that_failed_shows_its_own_error(console, workspace):
     identifier — for a run reopened to be run again, the error it ended on,
     rather than anything the page might say about it."""
     open_page, experiment = console
-    log = workspace / "failed.log"
+    # Where a run's log always is: a record cannot point the console anywhere else.
+    out_dir = workspace / experiment.output_folder / experiment.exp_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log = Path(model.live.log_path(out_dir))
     log.write_text("N E X T F L O W\nERROR ~ Process `KRAKEN2` terminated with an error\n")
     record = model.history.started(experiment.run_spec(), ["nextflow"], log=str(log))
     model.history.finished(record, model.history.FAILED, 1)

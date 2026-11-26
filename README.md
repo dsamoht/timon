@@ -30,9 +30,25 @@ $ conda env create -f environment.yaml
 ## Usage
 ```console
 $ timon
-timon <version> → http://127.0.0.1:54123   (Ctrl-C to quit)
+timon <version> → http://127.0.0.1:54123/?token=…   (Ctrl-C to quit)
 ```
-The app will open at the specified adress.
+The app opens in your browser at that link. The token in it is what tells
+timon the page is yours: other websites open in the same browser cannot talk
+to it. If you open the page yourself, use the full link, token included.
+Closing the last timon tab quits the server after 30 seconds. A running
+workflow keeps going either way.
+
+On a remote machine, start timon there with `--no-browser` and open the
+printed link through an SSH tunnel. Change the port in the link to your
+local end of the tunnel:
+
+```console
+$ ssh -L 8888:127.0.0.1:54123 server     # then open http://localhost:8888/?token=…
+```
+
+With `--no-browser` the server keeps running until you stop it.
+`--host 0.0.0.0` puts timon on the network, where anyone who has the link
+can browse your files and launch workflows as you. Prefer the tunnel.
 
 ## Test your setup
  > [!NOTE]  

@@ -669,7 +669,9 @@
     function showErrors(listId, wrapperId, errors) {
         const ul = document.getElementById(listId);
         const wrap = document.getElementById(wrapperId);
-        ul.innerHTML = errors.map(e => `<li>${e}</li>`).join('');
+        // An error quotes what was submitted — a sample name, a cell — and that
+        // can be a file name nobody here chose, so it is text and never markup.
+        ul.innerHTML = errors.map(e => `<li>${fbEscape(e)}</li>`).join('');
         wrap.classList.toggle('show', errors.length > 0);
     }
 
@@ -685,18 +687,20 @@
     function buildRow(cols, data = {}) {
         let cells = cols.map(c => {
             const type = c === 'date' ? 'date' : 'text';
-            const input = `<input type="${type}" name="${c}" value="${data[c] || ''}" required>`;
+            // The value is often a path the folder scan found, so a file name
+            // decides it: escaped, or a quote in one would end the attribute.
+            const input = `<input type="${type}" name="${fbEscape(c)}" value="${fbEscape(data[c] || '')}" required>`;
             if (!(c in activePathCols)) return `<td>${input}</td>`;
             return `<td><div class="cell-path">${input}` +
                    `<button type="button" class="pick-btn" onclick="openBrowser(this)" ` +
-                   `data-pick="${activePathCols[c]}" data-seq="1" data-label="${c}" ` +
-                   `aria-label="browse for ${c}" title="browse">${PICK_ICON}</button></div></td>`;
+                   `data-pick="${fbEscape(activePathCols[c])}" data-seq="1" data-label="${fbEscape(c)}" ` +
+                   `aria-label="browse for ${fbEscape(c)}" title="browse">${PICK_ICON}</button></div></td>`;
         }).join('');
         return `<tr>${cells}<td><button type="button" class="del-btn" onclick="delRow(this)">×</button></td></tr>`;
     }
 
     function rebuildTable(cols, rows = []) {
-        let hdr = cols.map(c => `<th>${c}</th>`).join('') + '<th style="width:32px;"></th>';
+        let hdr = cols.map(c => `<th>${fbEscape(c)}</th>`).join('') + '<th style="width:32px;"></th>';
         document.getElementById('sample-thead').innerHTML = `<tr>${hdr}</tr>`;
         document.getElementById('sample-tbody').innerHTML = rows.map(r => buildRow(cols, r)).join('');
         updateRowCount();
@@ -2405,8 +2409,11 @@
     // Path-in-the-URL, not a query string: a report that pulls in a
     // stylesheet beside it resolves that against its own address, and only
     // this shape puts it back in the folder it came from.
+    // Under a key of its own and not the cookie: a sandboxed report's own
+    // requests are cross-site to the browser and would arrive without one.
+    const RAW_BASE = {{ raw_base | tojson }};
     function rawUrl(rel, download) {
-        const url = '/results/raw/' + rel.split('/').map(encodeURIComponent).join('/');
+        const url = RAW_BASE + rel.split('/').map(encodeURIComponent).join('/');
         return download ? url + '?download=1' : url;
     }
 

@@ -6,12 +6,17 @@ The rules themselves are tested where they live.
 """
 
 import re
+from types import SimpleNamespace
 
 import pytest
 
 from conftest import write_fastq
-from timon.app import model
+from timon.app import gate, model
 from timon.app.model.experiment import Experiment
+
+
+# Where results are read, for the suite's ungated application (token "").
+RAW = gate.raw_prefix(SimpleNamespace(config={"TIMON_TOKEN": ""}))
 
 
 @pytest.fixture
@@ -228,14 +233,14 @@ def test_reading_out_of_the_output_folder_is_refused(client, outputs, tmp_path):
 
 
 def test_a_file_is_served_as_itself(client, outputs):
-    response = client.get("/results/raw/exp1/report.html")
+    response = client.get(RAW + "exp1/report.html")
     assert response.status_code == 200
     assert b"<h1>report</h1>" in response.data
 
 
 def test_markup_is_served_under_a_sandbox_and_never_sniffed(client, outputs):
     """A pipeline's report must not be able to act as this page's script."""
-    headers = client.get("/results/raw/exp1/report.html").headers
+    headers = client.get(RAW + "exp1/report.html").headers
     assert headers["X-Content-Type-Options"] == "nosniff"
     assert "allow-same-origin" not in headers["Content-Security-Policy"]
     assert headers["Content-Security-Policy"].startswith("sandbox")
@@ -243,29 +248,33 @@ def test_markup_is_served_under_a_sandbox_and_never_sniffed(client, outputs):
 
 def test_a_report_is_given_storage_before_its_own_scripts(client, outputs):
     """Sandboxed, a report's unguarded localStorage read throws and stops it."""
-    body = client.get("/results/raw/exp1/report.html").data
+    body = client.get(RAW + "exp1/report.html").data
     assert b"localStorage" in body
     assert body.index(b"localStorage") < body.index(b"<h1>report</h1>")
 
 
 def test_a_downloaded_report_is_the_file_as_written(client, outputs):
-    body = client.get("/results/raw/exp1/report.html?download=1").data
+    body = client.get(RAW + "exp1/report.html?download=1").data
     assert b"localStorage" not in body
 
 
 def test_a_file_can_be_asked_for_as_a_download(client, outputs):
-    headers = client.get("/results/raw/exp1/reads.bam?download=1").headers
+    headers = client.get(RAW + "exp1/reads.bam?download=1").headers
     assert "attachment" in headers["Content-Disposition"]
 
 
 def test_raw_serving_cannot_leave_the_output_folder(client, outputs):
     """Climbing out of the URL is the same refusal as climbing out of a path."""
-    for url in ("/results/raw/../../etc/hosts",
-                "/results/raw/%2e%2e/%2e%2e/etc/hosts",
-                "/results/raw/exp1/../../../etc/hosts"):
+    for url in (RAW + "../../etc/hosts",
+                RAW + "%2e%2e/%2e%2e/etc/hosts",
+                RAW + "exp1/../../../etc/hosts"):
         response = client.get(url)
-        assert response.status_code == 403
+        assert response.status_code in (403, 404)
         assert b"localhost" not in response.data
+
+
+def test_a_result_is_not_served_under_the_wrong_key(client, outputs):
+    assert client.get("/results/raw/guess/exp1/report.html").status_code == 403
 
 
 # ── past runs ────────────────────────────────────────────────────────────────

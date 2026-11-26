@@ -11,10 +11,10 @@ caller.
 
 from __future__ import annotations
 
+import csv
 import os
 import uuid
 
-import pandas as pd
 
 from pathlib import Path
 
@@ -463,7 +463,14 @@ class Experiment:
         folder = self.output_folder or Config.OUTPUT_FOLDER
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, f".samplesheet_{uuid.uuid4().hex}.csv")
-        pd.DataFrame(rows, columns=self.pipeline["columns"]).to_csv(path, index=False)
+        # newline="" hands line endings to the writer, which ends every row
+        # in "\n" as nextflow's CSV reader expects, and quotes a cell only
+        # where a comma, a quote or a line break inside it needs it.
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=self.pipeline["columns"],
+                                    lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
         self.samplesheet = path
 
     def _discard_samplesheet(self) -> None:

@@ -5,6 +5,7 @@ tempted to restate: which parameters a save keeps, when a run may start, and
 what happens to the sample sheet on disk.
 """
 
+import csv
 import os
 import shutil
 from dataclasses import replace
@@ -296,6 +297,21 @@ def test_a_saved_sheet_holds_the_pipeline_s_columns_in_order(experiment, reads):
     written = open(experiment.samplesheet).read().splitlines()
     assert written[0] == ",".join(experiment.pipeline["columns"])
     assert len(written) == 3
+
+
+def test_a_saved_sheet_ends_its_lines_the_unix_way(experiment, reads):
+    path = reads("imports/a.fastq.gz")
+    experiment.set_samples(rows(experiment, path, n=1))
+    assert b"\r" not in open(experiment.samplesheet, "rb").read()
+
+
+def test_a_cell_with_a_comma_in_it_stays_one_cell(experiment, reads):
+    """Written as a CSV reader reads it, which is what the pipeline does."""
+    path = reads("imports/a,b.fastq.gz")
+    experiment.set_samples(rows(experiment, path, n=1))
+    with open(experiment.samplesheet, newline="") as handle:
+        written = list(csv.DictReader(handle))
+    assert str(path) in written[0].values()
 
 
 def test_a_refused_sheet_is_not_written(experiment):

@@ -50,6 +50,13 @@ class Config:
 #                one of the names paths.py looks for, or the download would
 #                land somewhere timon never looks (tests/test_config.py)
 #   description  one line: what is in it and what it is enough for
+#   md5          the MD5 the publisher gives for the file at ``url``, checked
+#                as it arrives; a file that does not match is never unpacked
+#                or installed. Required, and None only where the publisher
+#                replaces the file in place (``latest``), so that leaving it
+#                out is a decision someone wrote down rather than a gap.
+#                MD5 is what the publishers offer; TLS is what keeps a third
+#                party out, and this is what catches a damaged or swapped file
 #
 # Optional, and only where the publisher offers the same database in more than
 # one build:
@@ -94,6 +101,8 @@ DB_SOURCES = {
                 "size": "11.1 GB",
                 "url": "https://genome-idx.s3.amazonaws.com/kraken/k2_pluspf_16_GB_20260626.tar.gz",
                 "install_as": "k2_pluspf_16_GB_20260626",
+                # From pluspf_16_GB_20260626/pluspf_16_GB.md5, beside the tarball.
+                "md5": "da469f587c8404e686bf1248e130f8da",
                 "note": "needs 16 GB of memory to classify with",
             },
             {
@@ -102,6 +111,8 @@ DB_SOURCES = {
                 "size": "5.5 GB",
                 "url": "https://genome-idx.s3.amazonaws.com/kraken/k2_pluspf_08_GB_20260626.tar.gz",
                 "install_as": "k2_pluspf_08_GB_20260626",
+                # From pluspf_08_GB_20260626/pluspf_08_GB.md5, beside the tarball.
+                "md5": "79a153b99f045bc2ae95e6d57c17a02d",
                 "note": "same organisms, hashed down to 8 GB — for a machine "
                         "that cannot spare 16",
             },
@@ -117,6 +128,9 @@ DB_SOURCES = {
                "auxillary_files/gtdbtk_package/full_package/gtdbtk_data.tar.gz",
         "archive": True,
         "install_as": "gtdbtk_data",
+        # "latest" is replaced in place at every GTDB release, so no checksum
+        # written here could stay true; it rests on TLS alone.
+        "md5": None,
         "description": "The full package, which is the only one GTDB-Tk classify "
                        "takes. Allow for a long download and twice the space "
                        "while it unpacks.",
@@ -133,6 +147,8 @@ DB_SOURCES = {
                "cyanobacteriota_ncbi_dRep_n220.tar.gz",
         "archive": True,
         "install_as": "cyanobacteriota_ncbi_dRep_n220",
+        # As Zenodo's record API states it for this file.
+        "md5": "4c4f709c2643c62456dba170d2360a7c",
         "description": "220 dereplicated cyanobacterial genomes.",
     },
 }

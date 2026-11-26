@@ -324,6 +324,18 @@ def test_an_archive_is_declared_as_one(declared_source):
     assert source.url.endswith(".tar.gz") == source.archive
 
 
+def test_every_build_says_what_its_checksum_is():
+    """Leaving it out has to be written down as None, not forgotten: a build
+    with nothing to check against is installed on TLS alone."""
+    for db, entry in DB_SOURCES.items():
+        shared = {k: v for k, v in entry.items() if k not in ("variants", "default")}
+        for build in entry.get("variants") or [{}]:
+            declared = {**shared, **build}
+            assert "md5" in declared, f"{db} {build.get('id', '')}: no md5 declared"
+            md5 = declared["md5"]
+            assert md5 is None or re.fullmatch(r"[0-9a-fA-F]{32}", md5), (db, md5)
+
+
 def test_a_database_is_installed_under_a_name_paths_looks_for(declared_source):
     """One of the names timon will find it under: anywhere else and the
     download lands beside the place that was being filled, leaving it still

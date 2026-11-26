@@ -12,6 +12,8 @@ is whole, nothing is ever overwritten, and a download that fails or is stopped
 leaves the directory as it found it.
 """
 
+import hashlib
+import io
 import tarfile
 
 import pytest
@@ -36,10 +38,10 @@ def db_root(tmp_path, monkeypatch):
 @pytest.fixture
 def declare(monkeypatch, tmp_path):
     """Declare a source the way config.DB_SOURCES does, and hand it back."""
-    def make(url, *, db="kraken_db", archive=False, install_as="test_db"):
+    def make(url, *, db="kraken_db", archive=False, install_as="test_db", md5=None):
         entry = {"label": "Test index", "size": "1 kB",
                  "url": str(url), "archive": archive, "install_as": install_as,
-                 "description": "for the suite"}
+                 "description": "for the suite", "md5": md5}
         monkeypatch.setitem(downloads.DB_SOURCES, db, entry)
         return downloads.source(db)
     return make
@@ -273,6 +275,61 @@ def test_a_tarball_that_reaches_outside_itself_is_refused(declare, tmp_path, db_
 
     assert download.state == downloads.FAILED
     assert not (db_root.parent / "escaped.tsv").exists()
+
+
+def test_a_tarball_holding_a_link_out_of_itself_is_refused(declare, tmp_path, db_root):
+    """A link reaches outside without naming ../ itself — on every Python,
+    whether tarfile's data filter or timon's own check is doing the refusing."""
+    path = tmp_path / "served" / "linked.tar.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tar:
+        link = tarfile.TarInfo("hosts")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/hosts"
+        tar.addfile(link)
+    declare(path.as_uri(), archive=True, install_as="k2_test")
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert not (db_root / "k2_test").exists()
+
+
+def test_a_file_that_matches_its_published_checksum_is_installed(declare, served, db_root):
+    content = b"an index"
+    declare(served("index.k2d", content), md5=hashlib.md5(content).hexdigest().upper())
+    assert run("kraken_db").state == downloads.DONE
+    assert (db_root / "test_db").read_bytes() == content
+
+
+def test_a_file_that_does_not_match_its_checksum_is_never_installed(declare, tmp_path, db_root):
+    """Checked before unpacking, so a damaged archive is not even opened."""
+    declare(tarball(tmp_path, {"hash.k2d": "index"}), archive=True,
+            install_as="k2_test", md5="0" * 32)
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert "MD5" in download.error
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+def test_a_connection_that_closes_early_is_not_taken_for_the_whole_file(declare, db_root,
+                                                                       monkeypatch):
+    class Short(io.BytesIO):
+        headers = {"Content-Length": "100"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    declare("https://example.invalid/index.k2d")
+    monkeypatch.setattr(downloads.urllib.request, "urlopen",
+                        lambda url, timeout: Short(b"x" * 40))
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert "40 of 100" in download.error
+    assert not (db_root / "test_db").exists()
 
 
 def test_a_stopped_download_installs_nothing(declare, served, db_root):

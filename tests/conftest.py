@@ -37,7 +37,9 @@ def app():
     gets neither. Which is why this lives here rather than in the files that
     use it: two of them would leave one silently answering 404 to everything.
     """
-    application = create_app()
+    # Ungated: the gate is tested on its own (test_gate.py), and every other
+    # test is about what lies behind it.
+    application = create_app(token="")
     application.config.update(TESTING=True)
     return application
 

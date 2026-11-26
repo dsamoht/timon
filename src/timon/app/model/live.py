@@ -129,7 +129,11 @@ def _ps(pids: list[int]) -> Optional[dict[int, tuple[str, str]]]:
         proc = subprocess.run(
             ["ps", "-ww", "-o", "pid=,state=,lstart=,args=",
              "-p", ",".join(str(p) for p in pids)],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10,
+            # lstart is compared as text with what another timon recorded,
+            # and ps writes it in the locale's words: a timon started under
+            # another LANG would take a live run for a pid handed out again.
+            env={**os.environ, "LC_ALL": "C"})
     except (OSError, subprocess.SubprocessError):
         return None
     found: dict[int, tuple[str, str]] = {}
