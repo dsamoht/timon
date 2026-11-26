@@ -421,7 +421,9 @@
     .card-actions{ @apply ml-auto flex flex-wrap items-center gap-1.5; }
     /* Indented under the title, past the step number, so the numbers form
        a margin of their own down the page. A phone cannot spare that. */
-    .card-body   { @apply pb-6 pl-10 max-compact:pl-0 max-compact:pb-5; }
+    /* Kept on a phone too: the margin is where the steps are joined up
+       (.flow below), so it narrows rather than going away. */
+    .card-body   { @apply pb-6 pl-10 max-compact:pl-8 max-compact:pb-5; }
     /* A section with no step number (runs, results) has no margin to
        indent past, so its list starts under its own title. */
     .card:not(:has(.step-num)) .card-body { @apply pl-0; }
@@ -566,9 +568,55 @@
 
     /* ── step markers ───────────────────────────────────────────── */
     .step-num {
-        @apply flex w-7 shrink-0 font-mono text-[15px] font-semibold text-accent;
+        @apply flex w-7 shrink-0 justify-center font-mono text-[15px] font-semibold
+               text-accent max-compact:w-6;
     }
     .step-num.done { @apply text-green; }
+
+    /* ── the steps, joined ─────────────────────────────────────────
+       Each numbered section draws a line from under its number down to
+       the rule above the next one, ending in an arrowhead that points at
+       the next number — so the margin reads as a map of the order the
+       page is filled in. A step that is done turns its line green, which
+       is what the map shows at a glance: how far along it is.
+       The console docks beside the steps on a wide screen, where there is
+       nothing below the sample sheet to point at; below that width it
+       follows the sheet and the sheet's arrow points at it.          */
+    .flow { --rail: 28px; }
+    @media (max-width: 600px) { .flow { --rail: 24px; } }
+    .flow > .card { @apply relative; }
+    .flow > .card::before,
+    .flow > .card::after {
+        content: "";
+        @apply pointer-events-none absolute;
+    }
+    .flow > .card::before {
+        left: calc(var(--rail) / 2 - 0.75px);
+        top: 3.25rem;
+        bottom: 0.45rem;
+        width: 1.5px;
+        background: var(--flow-ink);
+    }
+    .flow > .card::after {
+        left: calc(var(--rail) / 2 - 4px);
+        bottom: 0.45rem;
+        width: 9px;
+        height: 9px;
+        border-right: 1.5px solid var(--flow-ink);
+        border-bottom: 1.5px solid var(--flow-ink);
+        transform: rotate(45deg);
+        transform-origin: center;
+    }
+    /* Half-strength step colours: a line, not text, so it can sit below
+       the numbers it joins and still be seen against the white. */
+    .flow > .card { --flow-ink: color-mix(in srgb, var(--color-accent) 50%, white); }
+    .flow > .card:has(.step-num.done) {
+        --flow-ink: color-mix(in srgb, var(--color-green) 55%, white);
+    }
+    @media (min-width: 1500px) {
+        .flow > .card:last-child::before,
+        .flow > .card:last-child::after { content: none; }
+    }
 
     /* ── run / stop ─────────────────────────────────────────────────
        The one filled control on the page: on a dashboard the primary

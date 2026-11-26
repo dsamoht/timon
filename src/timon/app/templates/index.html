@@ -166,46 +166,14 @@
         <div class="grid min-w-0 gap-x-12
                     wide:grid-cols-[minmax(0,1fr)_minmax(420px,480px)] wide:items-start">
 
-            <div class="flex min-w-0 flex-col">
-
-                <!-- 0. Reference databases. Installed once, into timon's own
-                     data directory, and found there by every pipeline — so
-                     the button is the first thing a fresh install offers, a
-                     run that reads a missing one cannot start, and once they
-                     are all there the button is frozen. Everything in it is
-                     drawn from presenters.databases_view. Not a .section: a
-                     download goes on while a run locks the page, and has to
-                     stay stoppable. -->
-                <section class="card db-card" id="db-card" aria-labelledby="db-title">
-                    <div class="card-head">
-                        <div class="step-num {{ 'done' if databases.installed }}" id="db-step"
-                             aria-hidden="true">{{ '✓' if databases.installed else '0' }}</div>
-                        <span class="card-title" id="db-title">Reference databases</span>
-                        <div class="card-actions">
-                            <button type="button" class="btn btn-primary" id="db-install-btn"
-                                    onclick="dbInstall()"
-                                    {{ 'disabled' if databases.installed or not databases.can_install }}>
-                                {{ 'installed' if databases.installed else 'install databases' }}</button>
-                        </div>
-                    </div>
-                    <div class="card-body">
-                        <!-- What is standing between this configuration and
-                             a run. Amber, like every other errand on the page. -->
-                        <div class="db-note" id="db-note" hidden>
-                            <span class="restart-line">
-                                <span class="restart-mark" aria-hidden="true">⚠</span>
-                                <span id="db-note-text"></span>
-                            </span>
-                        </div>
-                        <div id="db-list"></div>
-                        <div class="db-foot card-sub" id="db-foot"></div>
-                    </div>
-                </section>
+            <!-- .flow: the steps in order, their numbers joined down the
+                 margin (see .flow in styles/app.css). -->
+            <div class="flow flex min-w-0 flex-col">
 
                 <!-- 1. Select workflow -->
                 <section class="section card">
                     <div class="card-head">
-                        <div class="step-num">1</div>
+                        <div class="step-num {{ 'done' if run.pipeline_id }}" id="workflow-step">1</div>
                         <span class="card-title">Select workflow</span>
                         <div class="card-actions">
                             <!-- Shown only for a pipeline that ships a test
@@ -255,14 +223,47 @@
                     </div>
                 </section>
 
-                <!-- 2. Run configuration -->
+                <!-- 2. Reference databases. Installed once, into timon's own
+                     data directory, and found there by every pipeline. Second, because
+                     which ones a run reads depends on the workflow chosen above; a
+                     run that reads a missing one cannot start, and once they
+                     are all there the button is frozen. Everything in it is
+                     drawn from presenters.databases_view. Not a .section: a
+                     download goes on while a run locks the page, and has to
+                     stay stoppable. -->
+                <section class="card db-card" id="db-card" aria-labelledby="db-title">
+                    <div class="card-head">
+                        <div class="step-num {{ 'done' if databases.installed }}" id="db-step">2</div>
+                        <span class="card-title" id="db-title">Reference databases</span>
+                        <div class="card-actions">
+                            <button type="button" class="btn btn-primary" id="db-install-btn"
+                                    onclick="dbInstall()"
+                                    {{ 'disabled' if databases.installed or not databases.can_install }}>
+                                {{ 'installed' if databases.installed else 'install databases' }}</button>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <!-- What is standing between this configuration and
+                             a run. Amber, like every other errand on the page. -->
+                        <div class="db-note" id="db-note" hidden>
+                            <span class="restart-line">
+                                <span class="restart-mark" aria-hidden="true">⚠</span>
+                                <span id="db-note-text"></span>
+                            </span>
+                        </div>
+                        <div id="db-list"></div>
+                        <div class="db-foot card-sub" id="db-foot"></div>
+                    </div>
+                </section>
+
+                <!-- 3. Run configuration -->
                 <section class="section card">
                     <div class="card-head">
-                        <div class="step-num" id="step2-num">2</div>
+                        <div class="step-num" id="config-step">3</div>
                         <span class="card-title">Run configuration</span>
                         <div class="card-actions">
                             <button type="button" class="btn btn-edit" id="config-edit-btn"
-                                    onclick="unlockForm('config-form','config-edit-btn','step2-num')">edit</button>
+                                    onclick="unlockForm('config-form','config-edit-btn','config-step')">edit</button>
                         </div>
                     </div>
                     <div class="card-body">
@@ -318,10 +319,10 @@
                     </div>
                 </section>
 
-                <!-- 3. Sample sheet -->
+                <!-- 4. Sample sheet -->
                 <section class="section card">
                     <div class="card-head">
-                        <div class="step-num" id="step3-num">3</div>
+                        <div class="step-num" id="samples-step">4</div>
                         <span class="card-title">Sample sheet</span>
                         <span class="card-sub min-w-0 flex-1 truncate max-tablet:hidden"
                               title="the folder timon was launched in">{{ workspace }}</span>
@@ -397,10 +398,10 @@
 
             </div>
 
-            <!-- 4. Execution console — docks beside the steps on wide screens -->
+            <!-- 5. Execution console — docks beside the steps on wide screens -->
             <section class="section card console-dock">
                 <div class="card-head">
-                    <div class="step-num">4</div>
+                    <div class="step-num">5</div>
                     <span class="card-title">Execution console</span>
                     <div class="card-actions">
                         <span id="term-state" class="card-sub"></span>
@@ -748,7 +749,7 @@
         document.getElementById('add-row-btn').style.display = 'none';
         document.getElementById('scan-btn').style.display = 'none';
         document.getElementById('sample-save-btn').style.display = 'none';
-        document.getElementById('step3-num').classList.add('done');
+        document.getElementById('samples-step').classList.add('done');
     }
 
     function unlockSampleSheet() {
@@ -757,7 +758,7 @@
         document.getElementById('add-row-btn').style.display = 'inline-flex';
         document.getElementById('scan-btn').style.display = 'inline-flex';
         document.getElementById('sample-save-btn').style.display = 'inline-flex';
-        document.getElementById('step3-num').classList.remove('done');
+        document.getElementById('samples-step').classList.remove('done');
         // Reset validated count back to row count until re-saved
         updateRowCount();
         // Invalidate run-ready state since the sheet is now being edited
@@ -1325,6 +1326,7 @@
                 document.getElementById('pipe-label').textContent = id;
                 document.getElementById('pipe-rev').textContent = data.revision || '';
                 document.getElementById('pipe-dot').classList.add('active');
+                document.getElementById('workflow-step').classList.add('done');
                 setCanTest(data.can_test);
                 dbApply(data.databases);
                 activeCols = data.columns;
@@ -1332,7 +1334,7 @@
                 setParams(data.params_html);
                 rebuildTable(data.columns);
                 // Reset forms to editable state on pipeline switch
-                unlockForm('config-form', 'config-edit-btn', 'step2-num');
+                unlockForm('config-form', 'config-edit-btn', 'config-step');
                 unlockSampleSheet();
                 clearErrors('config-error-list', 'config-errors');
                 clearErrors('sample-error-list', 'sample-errors');
@@ -1343,7 +1345,7 @@
             .catch(() => toast('failed to switch pipeline', 'err'));
     }
 
-    // ── 2. Config form ──────────────────────────────────────────
+    // ── 3. Config form ──────────────────────────────────────────
     document.getElementById('config-form').addEventListener('submit', function(e) {
         e.preventDefault();
         clearErrors('config-error-list', 'config-errors');
@@ -1379,13 +1381,13 @@
                 // Only now does the server know which identifier this is, and
                 // so whether there is a run of that name to continue.
                 applyRestart(data.restart);
-                lockForm('config-form', 'config-edit-btn', 'step2-num');
+                lockForm('config-form', 'config-edit-btn', 'config-step');
                 toast('configuration saved');
             })
             .catch(() => toast('failed to save config', 'err'));
     });
 
-    // ── 3. Sample sheet ─────────────────────────────────────────
+    // ── 4. Sample sheet ─────────────────────────────────────────
     document.getElementById('add-row-btn').addEventListener('click', () => {
         document.getElementById('sample-tbody').insertAdjacentHTML('beforeend', buildRow(activeCols));
         updateRowCount();
@@ -1805,7 +1807,6 @@
 
         const step = dbEl('db-step');
         step.classList.toggle('done', !!v.installed);
-        step.textContent = v.installed ? '✓' : '0';
 
         const note = dbEl('db-note');
         const holding = v.holding || [];
@@ -1977,7 +1978,7 @@
     // before anything has been asked of the server.
     dbApply(dbView);
 
-    // ── 4. Run, stop, and watching one that is already going ────
+    // ── 5. Run, stop, and watching one that is already going ────
     // A run is a process on the machine, not something this page holds
     // open: nextflow is launched in a session of its own and writes its
     // output to a file, so it survives the browser being closed and timon
@@ -2339,7 +2340,7 @@
                 `${restart.id} (${restart.status.label} ${restart.since}) is reopened ` +
                 'exactly as it ran — running again repeats it.';
         }
-        lockForm('config-form', 'config-edit-btn', 'step2-num');
+        lockForm('config-form', 'config-edit-btn', 'config-step');
         lockSampleSheet();
         document.getElementById('config-edit-btn').style.display = 'none';
         document.getElementById('sample-edit-btn').style.display = 'none';
@@ -2357,7 +2358,7 @@
                 document.getElementById('pipe-rev').textContent = data.revision || '';
                 // Back to an ordinary saved configuration: each part is
                 // locked with its own edit button, as after a save.
-                if (data.configured) lockForm('config-form', 'config-edit-btn', 'step2-num');
+                if (data.configured) lockForm('config-form', 'config-edit-btn', 'config-step');
                 if (data.sheet_saved) lockSampleSheet();
                 setRunReady(data.can_start);
                 toast(`${data.id} unlocked — running it no longer repeats it exactly`);
@@ -2372,6 +2373,7 @@
         document.getElementById('pipe-label').textContent = data.pipeline_id;
         document.getElementById('pipe-rev').textContent = data.revision || '';
         document.getElementById('pipe-dot').classList.add('active');
+        document.getElementById('workflow-step').classList.add('done');
         setCanTest(data.can_test);
 
         activeCols = data.columns;
@@ -2388,8 +2390,8 @@
         // back precisely so they can be corrected.
         if (data.sheet_saved) { lockSampleSheet(); setValidatedCount(data.n_samples); }
         else unlockSampleSheet();
-        if (data.configured) lockForm('config-form', 'config-edit-btn', 'step2-num');
-        else unlockForm('config-form', 'config-edit-btn', 'step2-num');
+        if (data.configured) lockForm('config-form', 'config-edit-btn', 'config-step');
+        else unlockForm('config-form', 'config-edit-btn', 'config-step');
         applyRestart(data.restart);
         applyPinned(data.pinned, data.restart);
         dbApply(data.databases);
@@ -2613,7 +2615,7 @@
         if (location.hash === '#results') showView('results');
         if (location.hash === '#runs') showView('runs');
         {% if run.configured %}
-            lockForm('config-form', 'config-edit-btn', 'step2-num');
+            lockForm('config-form', 'config-edit-btn', 'config-step');
         {% endif %}
         {% if run.sheet_saved %}
             lockSampleSheet();
