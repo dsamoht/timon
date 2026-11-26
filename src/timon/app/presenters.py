@@ -14,6 +14,7 @@ told.
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -49,12 +50,81 @@ def engine_view(engine: model.Engine) -> dict:
             "label": "nextflow not found",
             "detail": f"{engine.binary!r} is not on PATH — "
                       "install it, or set TIMON_NEXTFLOW to its location",
+            "fix": _nextflow_fix(),
         }
     return {
         "ok": True,
         "label": engine.version.replace("nextflow version ", "nextflow ") or "nextflow ready",
         "detail": engine.path,
+        "fix": [],
     }
+
+
+# ── what to do about a missing engine ────────────────────────────────────────
+#
+# A tile saying "not found" is the moment someone is stuck, so it comes with
+# the command that fixes it rather than a word to search for. Each step is
+# {text, code, href}: a sentence, then optionally something to paste or a
+# page to open. Shown on the page and printed by the CLI at startup, which is
+# the only place a --no-browser user would see it.
+
+NEXTFLOW_CONDA = 'conda install -c conda-forge -c bioconda "nextflow>=26.04.0"'
+NEXTFLOW_DOCS = "https://www.nextflow.io/docs/latest/install.html"
+
+ENGINE_DOCS = {
+    "docker": {"darwin": "https://docs.docker.com/desktop/setup/install/mac-install/",
+               "linux":  "https://docs.docker.com/engine/install/"},
+    "singularity": {"": "https://docs.sylabs.io/guides/latest/admin-guide/installation.html"},
+    "apptainer":   {"": "https://apptainer.org/docs/admin/main/installation.html"},
+    "conda":       {"": "https://docs.conda.io/projects/conda/en/latest/user-guide/install/"},
+}
+
+
+def _step(text: str, code: str = "", href: str = "") -> dict:
+    return {"text": text, "code": code, "href": href}
+
+
+def _platform() -> str:
+    return "darwin" if sys.platform == "darwin" else "linux"
+
+
+def _nextflow_fix() -> list[dict]:
+    # conda first: it brings the Java nextflow needs, which is the half of
+    # installing it by hand that people get wrong.
+    return [
+        _step("Install it with conda, which brings the Java it needs:", NEXTFLOW_CONDA),
+        _step("or follow Nextflow's own instructions.", href=NEXTFLOW_DOCS),
+        _step("Already installed somewhere else? Start timon with its path:",
+              "TIMON_NEXTFLOW=/path/to/nextflow timon"),
+        _step("Then reload the timon page."),
+    ]
+
+
+def _container_fix(container: model.Container) -> list[dict]:
+    profile = container.profile
+    if container.found and container.daemon is False:
+        if _platform() == "darwin":
+            start = _step("Start Docker Desktop and wait until it says it is running:",
+                          "open -a Docker")
+        else:
+            start = _step("Start the Docker service:", "sudo systemctl start docker")
+        return [start, _step("Then reload the timon page.")]
+    docs = ENGINE_DOCS.get(profile, {})
+    href = docs.get(_platform()) or docs.get("", "")
+    name = "Docker Desktop" if profile == "docker" and _platform() == "darwin" else profile
+    others = ", ".join(p for p in model.nextflow.CONTAINER_BINARIES if p != profile)
+    return [
+        _step(f"Install {name}.", href=href),
+        _step(f"Or run with another engine ({others}):",
+              "TIMON_PROFILE=<engine> timon"),
+        _step("Then reload the timon page."),
+    ]
+
+
+def setup_steps(engine_view_: dict, container_view_: dict) -> list[dict]:
+    """What stands between this machine and a run, as the notice lists it."""
+    return [{"label": view["label"], "fix": view["fix"]}
+            for view in (engine_view_, container_view_) if view["fix"]]
 
 
 def _container_label(profile: str, version: str) -> str:
@@ -87,6 +157,7 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} profile",
             "detail": f"nextflow provisions {container.profile} itself — "
                       "nothing for timon to look for on this machine",
+            "fix": [],
         }
     if not container.found:
         return {
@@ -94,6 +165,7 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} not found",
             "detail": f"{container.binary!r} is not on PATH — install it, or "
                       "set TIMON_PROFILE to an engine this machine has",
+            "fix": _container_fix(container),
         }
     if container.daemon is False:
         return {
@@ -101,11 +173,13 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} not running",
             "detail": f"{container.path} is installed but the {container.profile} "
                       "service is not answering — start it",
+            "fix": _container_fix(container),
         }
     return {
         "ok": True,
         "label": _container_label(container.profile, container.version),
         "detail": container.path,
+        "fix": [],
     }
 
 
@@ -414,13 +488,17 @@ def index_view(experiment: model.Experiment, engine: model.Engine,
                release_year: str) -> dict:
     """Everything index.html renders, and nothing it has to work out itself."""
     pipe = experiment.pipeline
+    engine_tile, container_tile = engine_view(engine), container_view(container)
     return {
         "run": run_view(experiment, engine, container),
-        "engine": engine_view(engine),
+        "engine": engine_tile,
         # Beside it, because the two are one question — whether this machine
         # can run a pipeline at all — and a run stopped by either of them
         # should be explained by the strip rather than by the log.
-        "container": container_view(container),
+        "container": container_tile,
+        # The same two, spelled out as what to do: a tooltip is no use on a
+        # phone, and "not found" is where a fresh install gets stuck.
+        "setup": setup_steps(engine_tile, container_tile),
         # In the first paint as well as on demand: a missing database is the
         # reason a fresh install cannot run anything, and it should be on the
         # page before the user has pressed anything.

@@ -1,6 +1,5 @@
 .venv
 uv.lock
-run.sh
 
 # Reference data — too large to commit; point TIMON_DB_DIR at it
 data/

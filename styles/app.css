@@ -1206,6 +1206,22 @@
     }
     .db-note[hidden] { @apply hidden; }
 
+    /* A machine that cannot run anything yet: the engine tiles' "not found"
+       spelled out as steps. Amber like every other errand; the commands wrap
+       rather than scroll, so a phone shows all of one. */
+    .setup-note {
+        @apply mt-4 grid gap-3 rounded-xl border border-amber/30 bg-amber/8 px-4 py-3.5
+               font-mono text-[11px] leading-relaxed text-ink-dim
+               max-compact:px-3 max-compact:py-3;
+    }
+    .setup-head  { @apply mb-1 flex items-center gap-2 font-semibold text-ink; }
+    .setup-steps { @apply grid list-decimal gap-1 pl-5; }
+    .setup-steps a { @apply text-accent underline underline-offset-2; }
+    .setup-code {
+        @apply mt-1 block rounded border border-edge-soft bg-surface px-2 py-1
+               break-all text-ink select-all;
+    }
+
     /* A reopened run held exactly as it ran. Accent rather than amber:
        nothing here is waiting on a decision — it says what running will do. */
     .pinned-note {

@@ -92,6 +92,44 @@ def test_a_profile_with_nothing_local_is_not_reported_as_an_approval():
     assert "nothing for timon to look for" in view["detail"]
 
 
+# ── what to do about it ──────────────────────────────────────────────────────
+
+def codes(view):
+    return [step["code"] for step in view["fix"] if step["code"]]
+
+
+def test_a_missing_nextflow_comes_with_the_command_that_installs_it():
+    assert presenters.NEXTFLOW_CONDA in codes(presenters.engine_view(NO_NEXTFLOW))
+
+
+def test_a_stopped_docker_is_started_the_way_this_platform_starts_it(monkeypatch):
+    down = Container(profile="docker", binary="docker", path="/usr/local/bin/docker",
+                     daemon=False)
+    monkeypatch.setattr(presenters.sys, "platform", "darwin")
+    assert "open -a Docker" in codes(presenters.container_view(down))
+    monkeypatch.setattr(presenters.sys, "platform", "linux")
+    assert "sudo systemctl start docker" in codes(presenters.container_view(down))
+
+
+def test_a_missing_engine_links_to_its_install_page_and_offers_the_others(monkeypatch):
+    monkeypatch.setattr(presenters.sys, "platform", "linux")
+    view = presenters.container_view(NO_DOCKER)
+    assert presenters.ENGINE_DOCS["docker"]["linux"] in [s["href"] for s in view["fix"]]
+    assert any("apptainer" in step["text"] for step in view["fix"])
+
+
+def test_a_machine_that_can_run_has_nothing_to_set_up():
+    assert presenters.setup_steps(presenters.engine_view(NEXTFLOW),
+                                  presenters.container_view(DOCKER)) == []
+    assert presenters.container_view(Container(profile="wave"))["fix"] == []
+
+
+def test_only_what_is_missing_is_listed():
+    setup = presenters.setup_steps(presenters.engine_view(NO_NEXTFLOW),
+                                   presenters.container_view(DOCKER))
+    assert [item["label"] for item in setup] == ["nextflow not found"]
+
+
 # ── paths as they read ───────────────────────────────────────────────────────
 
 def test_a_path_under_home_is_shortened(monkeypatch, tmp_path):

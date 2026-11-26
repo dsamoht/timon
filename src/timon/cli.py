@@ -133,6 +133,9 @@ def main() -> None:
                          daemon=True).start()
 
     print(f"timon {__version__} → {url}   (Ctrl-C to quit)")
+    # Beside the server rather than before it: asking nextflow its version
+    # starts a JVM, and the link above should not wait on that.
+    threading.Thread(target=_report_setup, daemon=True).start()
     try:
         socketio.run(create_app(token=token, host=args.host, port=port,
                                 auto_quit=auto_quit),
@@ -140,6 +143,25 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     _report_running()
+
+
+def _report_setup() -> None:
+    """Say what this machine is missing before a run can start.
+
+    The page says it too, but someone using --no-browser over SSH reads the
+    terminal first, and the fix is a command typed there anyway.
+    """
+    from timon.app import model, presenters
+
+    setup = presenters.setup_steps(presenters.engine_view(model.engine()),
+                                   presenters.container_view(model.container()))
+    for item in setup:
+        print(f"timon: {item['label']} — runs are disabled until it is", file=sys.stderr)
+        for step in item["fix"]:
+            line = " ".join(part for part in (step["text"], step["href"]) if part)
+            print(f"       {line}", file=sys.stderr)
+            if step["code"]:
+                print(f"         {step['code']}", file=sys.stderr)
 
 
 def _report_running() -> None:
