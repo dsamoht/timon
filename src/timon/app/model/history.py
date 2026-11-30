@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from . import live, nfstate
+from .validation import is_exp_id
 
 RECORD_NAME = ".timon-run.json"
 
@@ -209,7 +211,46 @@ def _read(path: Path) -> Run | None:
         return None
     if not isinstance(data, dict) or not data.get("exp_id"):
         return None
-    return Run(**{k: v for k, v in data.items() if k in _FIELDS})
+    return _anchored(Run(**{k: v for k, v in data.items() if k in _FIELDS}),
+                     path.parent)
+
+
+# What a parameter may be called on the command line. A record is a file
+# anyone could have written, and its keys become ``--<key>`` arguments.
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _anchored(run: Run, folder: Path) -> Run | None:
+    """A record held to the folder it was found in, or None.
+
+    A record says where its run wrote and logged, and those paths are acted
+    on: the record is saved back to ``out_dir``, the console replays ``log``,
+    and a reopened run writes its results under ``exp_id``. Anything that sits
+    in a run's folder can be read as a record, though — one copied from
+    another machine, or written by hand — so what it claims about places is
+    not trusted: the run is the folder it is in, named by that folder, and
+    writes its log beside it. A workspace that has moved is corrected by the
+    same rule rather than refused by it.
+    """
+    if not is_exp_id(run.exp_id) or run.exp_id != folder.name:
+        return None
+    changes: dict = {}
+    try:
+        same_dir = bool(run.out_dir) and Path(run.out_dir).resolve() == folder.resolve()
+    except (OSError, RuntimeError, TypeError):
+        same_dir = False
+    if not same_dir:
+        changes["out_dir"] = str(folder)
+    if run.log:
+        # The log is always the one file beside the record; a record naming
+        # any other file would have the console show it.
+        changes["log"] = live.log_path(folder)
+    params = run.params if isinstance(run.params, dict) else {}
+    kept = {k: v for k, v in params.items()
+            if isinstance(k, str) and _PARAM_NAME.fullmatch(k)}
+    if kept != run.params:
+        changes["params"] = kept
+    return replace(run, **changes) if changes else run
 
 
 # How nextflow's own word for an outcome is written down here. A run whose
@@ -250,7 +291,9 @@ def _settled(run: Run, active: str) -> Run:
 
 def load(output_folder, exp_id: str, active: str = "") -> Run | None:
     """The record for one run identifier, or None if there is not one."""
-    if not exp_id:
+    # Checked before it is joined into a path: ``../../somewhere`` would
+    # otherwise read whatever record sits there.
+    if not is_exp_id(exp_id):
         return None
     run = _read(record_path(output_folder, exp_id))
     return _settled(run, active) if run else None

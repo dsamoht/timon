@@ -5,12 +5,13 @@ wording are the part with real decisions in them — and they are decisions
 about a page, which is why they are tested apart from the model.
 """
 
+import os
 from datetime import datetime
 
 import pytest
 
 from timon.app import presenters
-from timon.app.model import Container, Engine, downloads, history
+from timon.app.model import Container, Engine, Mounts, downloads, history
 
 
 def sections(experiment):
@@ -92,6 +93,96 @@ def test_a_profile_with_nothing_local_is_not_reported_as_an_approval():
     assert "nothing for timon to look for" in view["detail"]
 
 
+# ── what to do about it ──────────────────────────────────────────────────────
+
+def codes(view):
+    return [step["code"] for step in view["fix"] if step["code"]]
+
+
+def test_a_missing_nextflow_comes_with_the_command_that_installs_it():
+    assert presenters.NEXTFLOW_CONDA in codes(presenters.engine_view(NO_NEXTFLOW))
+
+
+def test_a_stopped_docker_is_started_the_way_this_platform_starts_it(monkeypatch):
+    down = Container(profile="docker", binary="docker", path="/usr/local/bin/docker",
+                     daemon=False)
+    monkeypatch.setattr(presenters.sys, "platform", "darwin")
+    assert "open -a Docker" in codes(presenters.container_view(down))
+    monkeypatch.setattr(presenters.sys, "platform", "linux")
+    assert "sudo systemctl start docker" in codes(presenters.container_view(down))
+
+
+def test_a_missing_engine_links_to_its_install_page_and_offers_the_others(monkeypatch):
+    monkeypatch.setattr(presenters.sys, "platform", "linux")
+    view = presenters.container_view(NO_DOCKER)
+    assert presenters.ENGINE_DOCS["docker"]["linux"] in [s["href"] for s in view["fix"]]
+    assert any("apptainer" in step["text"] for step in view["fix"])
+
+
+def test_a_machine_that_can_run_has_nothing_to_set_up():
+    assert presenters.setup_steps(presenters.engine_view(NEXTFLOW),
+                                  presenters.container_view(DOCKER)) == []
+    assert presenters.container_view(Container(profile="wave"))["fix"] == []
+
+
+def test_only_what_is_missing_is_listed():
+    setup = presenters.setup_steps(presenters.engine_view(NO_NEXTFLOW),
+                                   presenters.container_view(DOCKER))
+    assert [item["label"] for item in setup] == ["nextflow not found"]
+
+
+# ── a container that cannot read the workspace ─────────────────────────────
+
+def blocked(mounts, folder):
+    return Container(profile="docker", binary="docker", path="/usr/local/bin/docker",
+                     version="Docker version 29.5.3", daemon=True,
+                     mounts=mounts, folder=folder)
+
+
+def test_a_folder_macos_has_not_let_docker_into_names_the_switch_and_the_reset(monkeypatch):
+    monkeypatch.setattr(presenters.sys, "platform", "darwin")
+    folder = os.path.realpath(os.path.expanduser("~/Documents/work/timon_results"))
+    view = presenters.container_view(blocked(Mounts.DENIED, folder))
+    assert view["ok"] is False
+    assert view["label"] == "docker has no access"
+    assert folder in view["detail"]
+    assert any("Documents Folder" in step["text"] for step in view["fix"])
+    assert "tccutil reset SystemPolicyDocumentsFolder com.docker.docker" in codes(view)
+
+
+def test_a_hung_read_points_at_the_dialog_first(monkeypatch):
+    monkeypatch.setattr(presenters.sys, "platform", "darwin")
+    view = presenters.container_view(blocked(Mounts.WAITING, "/Volumes/lab/out"))
+    assert "dialog" in view["fix"][0]["text"]
+    assert "tccutil reset SystemPolicyRemovableVolumes com.docker.docker" in codes(view)
+
+
+def test_a_folder_outside_the_guarded_ones_falls_back_to_full_disk_access(monkeypatch):
+    monkeypatch.setattr(presenters.sys, "platform", "darwin")
+    view = presenters.container_view(blocked(Mounts.DENIED, "/opt/runs"))
+    assert any("Full Disk Access" in step["text"] for step in view["fix"])
+    assert "tccutil reset SystemPolicyAllFiles com.docker.docker" in codes(view)
+
+
+def test_a_path_docker_desktop_does_not_share_says_where_to_add_it():
+    view = presenters.container_view(blocked(Mounts.NOT_SHARED, "/srv/out"))
+    assert "File sharing" in view["fix"][0]["text"]
+    assert view["fix"][0]["code"] == "/srv/out"
+
+
+def test_a_folder_access_problem_is_listed_with_the_rest():
+    setup = presenters.setup_steps(presenters.engine_view(NEXTFLOW),
+                                   presenters.container_view(blocked(Mounts.DENIED, "/x")))
+    assert [item["label"] for item in setup] == ["docker has no access"]
+
+
+def test_an_unchecked_folder_asks_the_page_to_check_it():
+    unchecked = presenters.container_view(blocked(None, "/x"))
+    assert unchecked["ok"] is True and unchecked["check"] is True
+    assert "checking" in unchecked["checking"]["label"]
+    assert presenters.container_view(blocked(Mounts.OK, "/x"))["check"] is False
+
+
 # ── paths as they read ───────────────────────────────────────────────────────
 
 def test_a_path_under_home_is_shortened(monkeypatch, tmp_path):
@@ -146,7 +237,7 @@ def test_a_fresh_install_offers_the_button_and_says_the_run_is_waiting(experimen
     view = presenters.databases_view(experiment)
     assert view["installed"] is False
     assert view["can_install"] is True
-    assert view["holding"] == ["Kraken2 database", "genome database"]
+    assert view["missing"] == ["kraken_db", "genomes_db"]
     assert [row["key"] for row in view["bundle"]] == ["kraken_db", "genomes_db"]
 
 
@@ -155,7 +246,7 @@ def test_an_installed_bundle_freezes_the_button(experiment, installed):
     view = presenters.databases_view(experiment)
     assert view["installed"] is True
     assert view["can_install"] is False
-    assert view["holding"] == []
+    assert view["missing"] == []
     assert all(row["present"] for row in view["bundle"])
 
 
@@ -165,7 +256,7 @@ def test_the_button_is_still_offered_while_one_of_the_two_is_there(experiment, i
     view = presenters.databases_view(experiment)
     assert view["installed"] is False
     assert view["can_install"] is True
-    assert view["holding"] == ["genome database"]
+    assert view["missing"] == ["genomes_db"]
 
 
 def test_a_database_nothing_can_fetch_names_the_variable_instead(experiment, monkeypatch):
@@ -231,14 +322,66 @@ def test_a_build_nobody_declared_falls_back_to_the_default(experiment):
     assert kraken["reason"] == ""
 
 
-def test_a_database_outside_the_bundle_is_offered_only_to_a_run_that_reads_it(experiment):
+def test_a_database_outside_the_bundle_is_offered_but_holds_only_a_run_that_reads_it(experiment):
+    """Still a row when the step is skipped, so it can be fetched before it is
+    wanted — but nothing waits on it then."""
     experiment.set_pipeline("mag-ont")
-    assert [row["key"] for row in presenters.databases_view(experiment)["extra"]] == ["gtdbtk_db"]
-
-    experiment.params = {"skip_bin_qa": True}
     view = presenters.databases_view(experiment)
-    assert view["extra"] == []
-    assert view["holding"] == []
+    assert [(row["key"], row["needed"]) for row in view["extra"]] == [("gtdbtk_db", True)]
+    assert view["missing"] == ["gtdbtk_db"]
+
+    experiment.params = {"skip_gtdbtk": True}
+    view = presenters.databases_view(experiment)
+    assert [(row["key"], row["needed"]) for row in view["extra"]] == [("gtdbtk_db", False)]
+    assert view["missing"] == []
+    assert view["done"] is True
+
+
+def test_a_database_whose_step_can_be_skipped_carries_the_box_for_it(experiment):
+    """Drawn beside the database, ticking the form's own flag; a database
+    every run reads has none."""
+    view = presenters.databases_view(experiment)
+    assert [row["toggle"] for row in view["bundle"]] == [None, None]
+
+    experiment.set_pipeline("isolate-wf")
+    view = presenters.databases_view(experiment)
+    assert [(row["key"], row["toggle"]) for row in view["extra"]] == [
+        ("gtdbtk_db", {"param": "run_gtdbtk", "on": True}),
+        ("genomad_db", {"param": "skip_genomad", "on": False})]
+
+
+def test_the_box_is_the_step_s_own_flag_not_one_that_stops_more(experiment):
+    """mag-ont's "only QC" also excuses GTDB-Tk, but it turns off far more
+    than the one step, so it stays in the form."""
+    experiment.set_pipeline("mag-ont")
+    row, = presenters.databases_view(experiment)["extra"]
+    assert row["toggle"] == {"param": "skip_gtdbtk", "on": False}
+    assert set(row["condition"]) == {"skip_gtdbtk", "only_qc"}
+
+
+def test_a_moved_box_leaves_the_form_but_is_still_submitted(experiment):
+    experiment.set_pipeline("isolate-wf")
+    flags = {p["id"]: p["moved"] for section in presenters.param_sections(experiment)
+             for p in section["flags"]}
+    assert flags["skip_genomad"] is True and flags["run_gtdbtk"] is True
+    assert flags["skip_checkm2"] is False
+
+
+def test_the_card_shows_only_what_the_chosen_pipeline_can_read(experiment):
+    """isolate-wf reads neither Kraken2 nor the genome set: no rows for them,
+    and no bundle button — GTDB-Tk for a run that classifies, and geNomad,
+    which a default run reads."""
+    experiment.set_pipeline("isolate-wf")
+    view = presenters.databases_view(experiment)
+    assert view["bundle"] == []
+    assert view["offers_bundle"] is False
+    assert [(row["key"], row["needed"]) for row in view["extra"]] == [
+        ("gtdbtk_db", False), ("genomad_db", True)]
+    assert all(row["can_install"] for row in view["extra"])
+    assert view["missing"] == ["genomad_db"]
+
+    experiment.params = {"run_gtdbtk": True, "skip_genomad": True}
+    assert presenters.databases_view(experiment)["missing"] == ["gtdbtk_db"]
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
@@ -254,9 +397,10 @@ def test_the_button_and_the_model_give_one_answer(experiment, configured):
     assert presenters.run_view(experiment, NEXTFLOW, NO_DOCKER)["can_start"] is False
 
 
-def test_a_run_is_configured_before_it_is_ready(experiment):
+def test_a_run_is_configured_before_it_is_ready(experiment, installed):
     from timon.app.model import params as P
-    experiment.apply_configuration("run_1", P.param_defaults(experiment.pipeline))
+    installed()
+    assert experiment.apply_configuration("run_1", P.param_defaults(experiment.pipeline)) == []
 
     view = presenters.run_view(experiment, NO_NEXTFLOW, DOCKER)
     assert view["configured"] is True
@@ -293,10 +437,11 @@ def test_a_profile_timon_cannot_look_for_holds_nothing_up(experiment, configured
     assert presenters.run_view(experiment, NEXTFLOW, wave)["can_start"] is True
 
 
-def test_the_picker_only_offers_pipelines_that_can_be_picked(experiment, workspace):
+def test_the_picker_only_offers_pipelines_that_can_be_picked(experiment, workspace,
+                                                             hidden_pipeline):
     view = presenters.index_view(experiment, NO_NEXTFLOW, NO_DOCKER, "0", "2026")
     assert "roshab-cli" in view["pipelines"]
-    assert "isolate-wf" not in view["pipelines"]
+    assert hidden_pipeline not in view["pipelines"]
 
 
 # ── the results browser ──────────────────────────────────────────────────────
@@ -429,3 +574,32 @@ def test_a_version_with_no_release_behind_it_links_to_the_list(version):
 def test_a_number_is_written_the_way_the_form_reads_one(value, shown):
     """No exponent and no comma: a saved run must reopen with values the form accepts."""
     assert presenters.number_text(value) == shown
+
+
+# ── the sample sheet's headers ───────────────────────────────────────────────
+
+def test_every_column_says_whether_it_is_needed_and_what_it_takes():
+    from timon.app.config import PIPELINES
+    help = presenters.column_help(PIPELINES["isolate-wf"])
+    assert list(help) == PIPELINES["isolate-wf"]["columns"]
+    assert help["sample_id"] == ("Required. A name with no spaces that is not a number, "
+                                 "true, false or null.")
+    assert help["long_reads"].startswith("Required. One FastQ file")
+    assert help["short_reads_1"].startswith("Optional, but only together with short_reads_2.")
+
+
+def test_a_column_one_of_a_choice_says_what_it_can_be_given_instead():
+    from timon.app.config import PIPELINES
+    help = presenters.column_help(PIPELINES["mag-ont"])
+    assert help["long_reads"].startswith("Required unless assembly_fasta is given.")
+
+
+def test_no_step_is_done_before_a_workflow_is_chosen(workspace):
+    """The databases card in particular: with nothing to read, nothing is
+    missing, and that must not read as the step being finished."""
+    from timon.app.model.experiment import Experiment
+    unchosen = Experiment()
+    assert presenters.databases_view(unchosen)["done"] is False
+    view = presenters.run_view(unchosen, NEXTFLOW, DOCKER)
+    assert view["chosen"] is False and view["pipeline_id"] == ""
+    assert view["can_start"] is False and view["can_test"] is False

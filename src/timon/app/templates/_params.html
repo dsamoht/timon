@@ -17,7 +17,8 @@
 {% macro field_state(p) -%}
 data-param="{{ p.id }}"
 {%- if p.active_when %} data-active-when='{{ p.active_when | tojson }}'{% endif %}
-{%- if not p.active %} hidden{% endif %}
+{%- if p.moved %} data-moved{% endif %}
+{%- if not p.active or p.moved %} hidden{% endif %}
 {%- endmacro %}
 
 {# What "reset" puts back. JSON, so a number the pipeline leaves unset stays
@@ -129,7 +130,7 @@ data-default="{{ p.default | tojson | forceescape }}"
     </div>
     {% endif %}
 
-    {% set live_flags = section.flags | selectattr('active') | list %}
+    {% set live_flags = section.flags | selectattr('active') | rejectattr('moved') | list %}
     {% if section.flags %}
     <div class="check-row{% if live_fields %} mt-3.5{% endif %}"{% if not live_flags %} hidden{% endif %}>
         {% for p in section.flags %}

@@ -22,10 +22,10 @@ import os
 import threading
 import time
 
-from flask import request
+from flask import current_app, request
 from flask_socketio import emit
 
-from . import model, presenters, socketio
+from . import gate, model, presenters, socketio
 
 # How often the operating system is asked whether the run being watched is
 # still going. The asking costs a subprocess and the watching is a loop, so
@@ -155,6 +155,17 @@ def _attach(sid: str, entry) -> None:
         return
     WATCHING[sid] = _attempt(entry)
     socketio.start_background_task(_watch, sid, entry)
+
+
+@socketio.on("connect")
+def handle_connect(auth=None):
+    """The gate, for the socket: Flask's before_request never sees it.
+
+    Refused here rather than at the first event, because a page that has
+    connected is one the server broadcasts every run's state to.
+    """
+    if gate.refusal(current_app, request):
+        raise ConnectionRefusedError("open the link timon printed in the terminal")
 
 
 @socketio.on("attach")
@@ -297,11 +308,37 @@ def _stop(entry) -> None:
     _broadcast(_target(), over=entry)
 
 
+@socketio.on("fresh_start")
+def handle_fresh_start():
+    """Stop everything of this workspace's and start the page over.
+
+    Every page open on this timon is told to reload once it is done, since
+    each of them is showing a state that no longer exists.
+    """
+    socketio.emit("workflow_output", {"data": "\n[fresh start] stopping everything "
+                                              "this workspace has going\n"})
+    socketio.start_background_task(_fresh_start)
+
+
+def _fresh_start() -> None:
+    say = lambda step, detail: socketio.emit(
+        "workflow_output", {"data": presenters.fresh_line(step, detail)})
+    report = model.fresh.fresh_start(model.EXPERIMENT, say)
+    socketio.emit("workflow_output", {"data": presenters.fresh_summary(report)})
+    socketio.emit("fresh_done", {"ok": not report.stuck})
+
+
 # ── the page going away ──────────────────────────────────────────────────────
 
 @socketio.on("disconnect")
 def handle_disconnect():
     WATCHING.pop(request.sid, None)
+    # Off with --no-browser and off the loopback: a tunnel that drops, or a
+    # laptop that sleeps, takes every page away for a while, and a server
+    # that quit over it has to be started again by someone at a terminal.
+    grace = current_app.config.get("TIMON_AUTO_QUIT") or 0
+    if grace <= 0:
+        return
 
     def _idle() -> bool:
         return (len(socketio.server.manager.rooms.get("/", {})) == 0
@@ -315,9 +352,10 @@ def handle_disconnect():
         # grace period to see whether the client came back.
         if _idle():
             def shutdown():
-                time.sleep(3)
+                time.sleep(grace)
                 if _idle():
-                    print("No clients connected. Shutting down.")
+                    print(f"timon: no page has been open for {grace:g} s — "
+                          "shutting down (start it with --no-browser to keep it up)")
                     os._exit(0)
             threading.Thread(target=shutdown, daemon=True).start()
     except Exception:

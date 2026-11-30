@@ -12,6 +12,8 @@ is whole, nothing is ever overwritten, and a download that fails or is stopped
 leaves the directory as it found it.
 """
 
+import hashlib
+import io
 import tarfile
 
 import pytest
@@ -36,10 +38,10 @@ def db_root(tmp_path, monkeypatch):
 @pytest.fixture
 def declare(monkeypatch, tmp_path):
     """Declare a source the way config.DB_SOURCES does, and hand it back."""
-    def make(url, *, db="kraken_db", archive=False, install_as="test_db"):
+    def make(url, *, db="kraken_db", archive=False, install_as="test_db", md5=None):
         entry = {"label": "Test index", "size": "1 kB",
                  "url": str(url), "archive": archive, "install_as": install_as,
-                 "description": "for the suite"}
+                 "description": "for the suite", "md5": md5}
         monkeypatch.setitem(downloads.DB_SOURCES, db, entry)
         return downloads.source(db)
     return make
@@ -275,6 +277,61 @@ def test_a_tarball_that_reaches_outside_itself_is_refused(declare, tmp_path, db_
     assert not (db_root.parent / "escaped.tsv").exists()
 
 
+def test_a_tarball_holding_a_link_out_of_itself_is_refused(declare, tmp_path, db_root):
+    """A link reaches outside without naming ../ itself — on every Python,
+    whether tarfile's data filter or timon's own check is doing the refusing."""
+    path = tmp_path / "served" / "linked.tar.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tar:
+        link = tarfile.TarInfo("hosts")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/hosts"
+        tar.addfile(link)
+    declare(path.as_uri(), archive=True, install_as="k2_test")
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert not (db_root / "k2_test").exists()
+
+
+def test_a_file_that_matches_its_published_checksum_is_installed(declare, served, db_root):
+    content = b"an index"
+    declare(served("index.k2d", content), md5=hashlib.md5(content).hexdigest().upper())
+    assert run("kraken_db").state == downloads.DONE
+    assert (db_root / "test_db").read_bytes() == content
+
+
+def test_a_file_that_does_not_match_its_checksum_is_never_installed(declare, tmp_path, db_root):
+    """Checked before unpacking, so a damaged archive is not even opened."""
+    declare(tarball(tmp_path, {"hash.k2d": "index"}), archive=True,
+            install_as="k2_test", md5="0" * 32)
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert "MD5" in download.error
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+def test_a_connection_that_closes_early_is_not_taken_for_the_whole_file(declare, db_root,
+                                                                       monkeypatch):
+    class Short(io.BytesIO):
+        headers = {"Content-Length": "100"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    declare("https://example.invalid/index.k2d")
+    monkeypatch.setattr(downloads.urllib.request, "urlopen",
+                        lambda url, timeout: Short(b"x" * 40))
+    download = run("kraken_db")
+
+    assert download.state == downloads.FAILED
+    assert "40 of 100" in download.error
+    assert not (db_root / "test_db").exists()
+
+
 def test_a_stopped_download_installs_nothing(declare, served, db_root):
     """Cancelling is read between chunks, so it is answered before the file is."""
     source = declare(served("index.k2d", b"x" * 4096))
@@ -386,3 +443,104 @@ def test_stopping_with_no_database_named_stops_every_one_arriving(declare, serve
 
     assert downloads.cancel() is True
     assert going._cancel.is_set()
+
+
+# ── a database built in a container ──────────────────────────────────────────
+#
+# No container is started. A short python program stands in for the engine,
+# as one stands in for nextflow elsewhere: it finds the folder it was asked to
+# bind and writes into it what the real tool would, which is all the promise
+# around a build — nothing in place until it is whole — needs to be tested.
+
+FAKE_ENGINE = r'''#!/usr/bin/env python3
+import os, sys, time
+args = sys.argv[1:]
+host = next(a.split(":")[0] for a in args if a.endswith(":/timon-db"))
+mode = os.environ.get("FAKE_BUILD", "ok")
+if mode == "fail":
+    print("download failed: no route to host", flush=True)
+    sys.exit(3)
+if mode == "slow":
+    time.sleep(30)
+if mode != "empty":
+    os.makedirs(os.path.join(host, "out", "pfam"), exist_ok=True)
+    with open(os.path.join(host, "out", "pfam", "Pfam-A.hmm"), "w") as out:
+        out.write("HMMER3\n" * 100)
+'''
+
+
+@pytest.fixture
+def builder(monkeypatch, tmp_path):
+    """Declare a built database and an engine to build it with."""
+    from timon.app.model.nextflow import Container
+    exe = tmp_path / "bin" / "docker"
+    exe.parent.mkdir()
+    exe.write_text(FAKE_ENGINE)
+    exe.chmod(0o755)
+    engine = Container(profile="docker", binary="docker", path=str(exe), daemon=True)
+    monkeypatch.setattr(downloads, "_engine", lambda: engine)
+    monkeypatch.setattr(downloads, "BUILD_POLL", 0.05)
+    monkeypatch.setitem(downloads.DB_SOURCES, "antismash_db", {
+        "label": "antiSMASH databases", "size": "several GB",
+        "image": "example.org/antismash:1.0", "md5": None,
+        "command": ["download-antismash-databases", "--database-dir", "{out}"],
+        "install_as": "antismash_db_8.0.1"})
+
+    def set_mode(mode="ok", **engine_over):
+        monkeypatch.setenv("FAKE_BUILD", mode)
+        if engine_over:
+            from dataclasses import replace
+            monkeypatch.setattr(downloads, "_engine", lambda: replace(engine, **engine_over))
+    set_mode()
+    return set_mode
+
+
+def test_a_built_database_lands_whole_where_timon_looks(builder, db_root):
+    download = run("antismash_db")
+    assert download.state == downloads.DONE, download.error
+    assert (db_root / "antismash_db_8.0.1" / "pfam" / "Pfam-A.hmm").is_file()
+    assert paths.REFERENCE_DATA["antismash_db"].present()
+    assert download.done > 0
+    assert sorted(p.name for p in db_root.iterdir()) == ["antismash_db_8.0.1"]
+
+
+def test_the_build_runs_the_declared_command_in_the_declared_image(builder, tmp_path):
+    src = downloads.source("antismash_db")
+    command = downloads.Download(src)._build_command(tmp_path / "staging", "timon-db-x")
+    assert "example.org/antismash:1.0" in command
+    assert f"{tmp_path / 'staging'}:/timon-db" in command
+    assert "download-antismash-databases --database-dir /timon-db/out" in command[-1]
+
+
+def test_a_build_that_fails_says_why_and_leaves_nothing(builder, db_root):
+    builder("fail")
+    download = run("antismash_db")
+    assert download.state == downloads.FAILED
+    assert "exited with 3" in download.error and "no route to host" in download.error
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+def test_a_build_that_writes_nothing_is_not_a_database(builder, db_root):
+    builder("empty")
+    download = run("antismash_db")
+    assert download.state == downloads.FAILED
+    assert not paths.REFERENCE_DATA["antismash_db"].present()
+
+
+def test_a_stopped_build_installs_nothing(builder, db_root):
+    builder("slow")
+    download = downloads.start("antismash_db")
+    download.cancel()
+    download.wait(30)
+    assert download.state == downloads.CANCELLED
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+@pytest.mark.parametrize("engine, said", [
+    ({"profile": "conda"}, "built in a container"),
+    ({"path": ""}, "docker is not installed"),
+    ({"daemon": False}, "docker is not running"),
+])
+def test_a_build_with_no_engine_to_run_it_is_refused_up_front(builder, engine, said):
+    builder("ok", **engine)
+    assert said in downloads.refusal("antismash_db")

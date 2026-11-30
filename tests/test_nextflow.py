@@ -5,6 +5,7 @@ launching anything — which is the only way to test it at all on a machine
 with no nextflow and no container engine.
 """
 
+import os
 import subprocess
 import sys
 
@@ -251,6 +252,29 @@ def test_escape_sequences_reach_the_log_without_losing_the_sites_jvm_options():
     # Launched twice from one environment, the flag is not stacked.
     assert nextflow.run_environment(env)["NXF_OPTS"] == env["NXF_OPTS"]
     assert nextflow.run_environment({})["NXF_OPTS"] == "-Djansi.passthrough=true"
+
+
+def test_a_run_started_from_an_ai_agent_still_draws_for_a_person():
+    # Nextflow writes bare, colourless lines when it finds one of these.
+    env = nextflow.run_environment({"CLAUDECODE": "1", "AGENT": "1"})
+    assert env["NXF_AGENT_MODE"] == "false"
+
+
+@pytest.mark.parametrize("version, cols", [
+    ("nextflow version 26.10.2.14160", nextflow.LOG_COLS),
+    ("nextflow version 25.10.2.10555", nextflow.LOG_COLS),
+    ("nextflow version 25.10.0.10289", 80),
+    ("nextflow version 24.10.4.5934",  80),
+    ("", 80),
+])
+def test_only_a_nextflow_that_reads_the_width_is_told_a_wider_one(version, cols):
+    assert nextflow.log_width(version) == cols
+
+
+def test_the_width_is_named_whatever_the_shell_says():
+    # COLUMNS from the shell timon was started in is not the console's width.
+    env = nextflow.run_environment({"COLUMNS": "211"}, cols=120)
+    assert env["TERMINAL_WIDTH"] == "120"
 
 
 def test_a_flag_that_is_off_by_default_is_set_by_naming_it():
@@ -627,3 +651,139 @@ def test_a_run_nextflow_has_not_closed_off_has_no_outcome(tmp_path):
     write_history(tmp_path, ("sess-1", "/ws/imports/run_1"), status="-")
     assert nfstate.status_of(str(tmp_path), "/ws/imports/run_1") == ""
     assert nfstate.status_of(str(tmp_path), "/ws/imports/never") == ""
+
+
+# ── whether a container can read the workspace ──────────────────────────────
+
+@pytest.fixture
+def docker_says(monkeypatch, tmp_path):
+    """A docker client that answers the mount check the way it is told to.
+
+    The image is there, and `run` is the one call that differs: it reads the
+    probe file timon wrote (ok), reads nothing (denied), refuses the bind
+    (not shared), or never returns (waiting). What is tested is what timon
+    makes of each, never a container.
+    """
+    folder = str(tmp_path / "out")
+    removed = []
+
+    def answer(how):
+        def run(cmd, **kw):
+            if cmd[1] != "run":
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            probe = cmd[-1]
+            if how == "ok":
+                return subprocess.CompletedProcess(cmd, 0, open(probe).read(), "")
+            if how == "denied":
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", f"cat: can't open '{probe}': Operation not permitted")
+            if how == "not_shared":
+                return subprocess.CompletedProcess(
+                    cmd, 125, "", "docker: Error response from daemon: Mounts denied: "
+                                  "The path /x is not shared from the host")
+            if how == "broken":
+                return subprocess.CompletedProcess(cmd, 125, "", "docker: no space left")
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        monkeypatch.setattr(nextflow.subprocess, "run", run)
+        monkeypatch.setattr(nextflow.subprocess, "Popen", lambda cmd, **kw: removed.append(cmd))
+        return nextflow._probe_mount("/usr/bin/docker", folder, 1)
+
+    answer.folder = folder
+    answer.removed = removed
+    return answer
+
+
+def test_a_container_that_reads_the_folder_is_ok(docker_says):
+    assert docker_says("ok") is nextflow.Mounts.OK
+
+
+def test_a_read_that_never_returns_is_a_permission_waiting_to_be_given(docker_says):
+    """macOS holds the read while its dialog is up, so a hang is the answer —
+    and the container left blocked on it is taken down."""
+    assert docker_says("hang") is nextflow.Mounts.WAITING
+    assert docker_says.removed and docker_says.removed[0][1:3] == ["rm", "-f"]
+
+
+def test_a_folder_seen_without_the_file_is_denied(docker_says):
+    assert docker_says("denied") is nextflow.Mounts.DENIED
+
+
+def test_a_path_docker_desktop_does_not_share_is_said_so(docker_says):
+    assert docker_says("not_shared") is nextflow.Mounts.NOT_SHARED
+
+
+def test_docker_failing_for_its_own_reasons_says_nothing_about_the_folder(docker_says):
+    assert docker_says("broken") is None
+
+
+def test_the_probe_file_is_not_left_behind(docker_says):
+    for how in ("ok", "denied", "hang"):
+        docker_says(how)
+    assert os.listdir(docker_says.folder) == []
+
+
+def test_no_image_and_no_way_to_fetch_one_is_an_unknown(monkeypatch, tmp_path):
+    monkeypatch.setattr(nextflow.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", ""))
+    assert nextflow._probe_mount("/usr/bin/docker", str(tmp_path), 1) is None
+
+
+@pytest.fixture
+def checked(engines, monkeypatch, tmp_path):
+    """Docker installed and up, with the probe itself replaced by an answer."""
+    engines("docker")
+    monkeypatch.setattr(nextflow.Config, "OUTPUT_FOLDER", str(tmp_path / "out"))
+    nextflow._mount_answers.clear()
+    asked = []
+
+    def answer(result):
+        monkeypatch.setattr(nextflow, "_probe_mount",
+                            lambda exe, folder, timeout: asked.append(folder) or result)
+        return nextflow.check_mounts("docker")
+    answer.asked = asked
+    return answer
+
+
+def test_an_unchecked_folder_does_not_hold_the_run(checked):
+    found = nextflow.container("docker")
+    assert found.mounts is None and found.mounts_unchecked
+    assert found.ready is True
+
+
+@pytest.mark.parametrize("result", [nextflow.Mounts.WAITING, nextflow.Mounts.DENIED,
+                                    nextflow.Mounts.NOT_SHARED])
+def test_a_folder_no_container_can_read_holds_the_run(checked, result):
+    found = checked(result)
+    assert found.mounts is result
+    assert found.ready is False
+    # ...and is remembered, so the next page is told without a container.
+    assert nextflow.container("docker").mounts is result
+
+
+def test_a_readable_folder_is_asked_once_and_not_again(checked):
+    assert checked(nextflow.Mounts.OK).ready is True
+    nextflow.check_mounts("docker")
+    assert len(checked.asked) == 1
+    assert checked.asked[0] == os.path.realpath(nextflow.Config.OUTPUT_FOLDER)
+
+
+def test_a_refusal_is_asked_again_once_someone_has_fixed_it(checked):
+    checked(nextflow.Mounts.DENIED)
+    nextflow._mount_answers.clear()     # what a reload after the fix asks
+    assert checked(nextflow.Mounts.OK).ready is True
+
+
+def test_an_unknown_is_not_remembered_as_an_answer(checked):
+    assert checked(None).mounts is None
+    assert nextflow.container("docker").mounts_unchecked
+
+
+def test_only_docker_is_asked_about_folders(checked, engines):
+    engines("singularity")
+    found = nextflow.container("singularity")
+    assert found.folder == "" and not found.mounts_unchecked
+
+
+def test_a_stopped_daemon_is_not_asked_about_folders(checked, engines):
+    engines("docker", daemon=False)
+    assert not nextflow.container("docker").mounts_unchecked

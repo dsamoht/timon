@@ -1,0 +1,61 @@
+# Draft bioconda recipe. It is submitted as recipes/timon-gui/meta.yaml in a
+# pull request to https://github.com/bioconda/bioconda-recipes, not built
+# from here. Once merged, bioconda's bot bumps version and sha256 on every
+# PyPI release — but not the requirements, so a release that changes
+# dependencies needs its run list edited there by hand.
+#
+# Written against 0.1.1, the release on PyPI today, which still needs pandas.
+# Release from dev first and the pandas line goes: set version to that tag
+# and sha256 to its sdist's (pypi.org/project/timon-gui/#files).
+{% set name = "timon-gui" %}
+{% set version = "0.1.1" %}
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  url: https://pypi.org/packages/source/t/timon_gui/timon_gui-{{ version }}.tar.gz
+  sha256: 45d0f7c730b88f3f345917dddd605cefa35d9c9abd91de76866cf131ca081cb0
+
+build:
+  number: 0
+  noarch: python
+  script: {{ PYTHON }} -m pip install . --no-deps --no-build-isolation -vvv
+  entry_points:
+    - timon = timon.cli:main
+  run_exports:
+    - {{ pin_subpackage(name, max_pin="x.x") }}
+
+requirements:
+  host:
+    - python >=3.10
+    - pip
+    - hatchling >=1.27
+    - hatch-vcs >=0.4
+  run:
+    - python >=3.10
+    - flask >=3.0
+    - flask-socketio >=5.3
+    - pandas >=2.0          # 0.1.1 only — drop with the next release
+    # What makes this recipe worth having over pip: one command gives a
+    # machine timon, nextflow and the Java nextflow runs on.
+    - nextflow >=26.04.0
+
+test:
+  imports:
+    - timon.app
+  commands:
+    - timon --version
+
+about:
+  home: https://github.com/dsamoht/timon
+  summary: Local GUI to prepare and launch Nanopore metagenomics Nextflow pipelines
+  license: MIT
+  license_family: MIT
+  license_file: LICENSE
+  dev_url: https://github.com/dsamoht/timon
+
+extra:
+  recipe-maintainers:
+    - dsamoht

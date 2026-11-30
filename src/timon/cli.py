@@ -2,7 +2,9 @@
 
 import argparse
 import os
+import secrets
 import shutil
+import sys
 import socket
 import subprocess
 import threading
@@ -64,16 +66,35 @@ def _open_browser(url: str) -> None:
     webbrowser.open(url)
 
 
-def _open_when_ready(host: str, port: int, timeout: float = 20.0) -> None:
+# Seconds the server waits, once the last page has gone, before it exits —
+# long enough for a reload, a restarted browser or a tab the OS put to sleep.
+AUTO_QUIT_AFTER = 30.0
+
+
+def _open_when_ready(host: str, port: int, url: str, timeout: float = 20.0) -> None:
     """Open the browser only once the server actually accepts connections."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         with socket.socket() as sock:
             sock.settimeout(0.25)
             if sock.connect_ex((host, port)) == 0:
-                _open_browser(f"http://{host}:{port}")
+                _open_browser(url)
                 return
         time.sleep(0.1)
+
+
+def _url(host: str, port: int, token: str) -> str:
+    """The address the page is opened at, token and all (see app/gate.py)."""
+    shown = f"[{host}]" if ":" in host else host
+    return f"http://{shown}:{port}/?token={token}"
+
+
+def _warn_exposed(host: str) -> None:
+    print(f"timon: WARNING — listening on {host}, not on loopback.\n"
+          "       Anyone who can reach this address and has the link below can\n"
+          "       browse this machine's folders and launch workflows as you.\n"
+          "       For a remote machine, prefer the default and an SSH tunnel:\n"
+          "         ssh -L 8888:127.0.0.1:<port> <server>", file=sys.stderr)
 
 
 def main() -> None:
@@ -94,20 +115,62 @@ def main() -> None:
 
     # Imported here so --help and --version do not pay for the Flask import.
     from timon.app import create_app, socketio
+    from timon.app.gate import is_loopback
 
     port = args.port or _free_port(args.host)
+    token = secrets.token_urlsafe(32)
+    url = _url(args.host, port, token)
+    local = is_loopback(args.host)
+    # Quitting when the last page closes is what makes timon feel like an
+    # app on a laptop. Through a tunnel or over the network a page going away
+    # is often the connection, not the user, so there it stays up.
+    auto_quit = AUTO_QUIT_AFTER if local and not args.no_browser else 0
 
+    if not local:
+        _warn_exposed(args.host)
     if not args.no_browser:
-        threading.Thread(target=_open_when_ready, args=(args.host, port),
+        threading.Thread(target=_open_when_ready, args=(args.host, port, url),
                          daemon=True).start()
 
-    print(f"timon {__version__} → http://{args.host}:{port}   (Ctrl-C to quit)")
+    print(f"timon {__version__} → {url}   (Ctrl-C to quit)")
+    # Beside the server rather than before it: asking nextflow its version
+    # starts a JVM, and the link above should not wait on that.
+    threading.Thread(target=_report_setup, daemon=True).start()
     try:
-        socketio.run(create_app(), host=args.host, port=port,
-                     allow_unsafe_werkzeug=True)
+        socketio.run(create_app(token=token, host=args.host, port=port,
+                                auto_quit=auto_quit),
+                     host=args.host, port=port, allow_unsafe_werkzeug=True)
     except KeyboardInterrupt:
         pass
     _report_running()
+
+
+def _report_setup() -> None:
+    """Say what this machine is missing before a run can start.
+
+    The page says it too, but someone using --no-browser over SSH reads the
+    terminal first, and the fix is a command typed there anyway.
+    """
+    from timon.app import model, presenters
+
+    engine_tile = presenters.engine_view(model.engine())
+    container = model.container()
+    _print_setup(presenters.setup_steps(engine_tile, presenters.container_view(container)))
+    # Asked here as well as by the page: it is what puts macOS's question
+    # about the folder on screen while someone is still at the terminal.
+    if container.mounts_unchecked:
+        tile = presenters.container_view(model.check_mounts())
+        _print_setup([{"label": tile["label"], "fix": tile["fix"]}] if tile["fix"] else [])
+
+
+def _print_setup(setup: list[dict]) -> None:
+    for item in setup:
+        print(f"timon: {item['label']} — runs are disabled until it is fixed", file=sys.stderr)
+        for step in item["fix"]:
+            line = " ".join(part for part in (step["text"], step["href"]) if part)
+            print(f"       {line}", file=sys.stderr)
+            if step["code"]:
+                print(f"         {step['code']}", file=sys.stderr)
 
 
 def _report_running() -> None:

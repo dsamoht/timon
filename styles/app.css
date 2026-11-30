@@ -130,6 +130,9 @@
     --color-green-dim:   #bbf7d0;
     --color-green-bg:    #f0fdf4;
     --color-amber:       #92400e;   /*  5.93:1 */
+    /* A fill, never text: black on it is 10.9:1. */
+    --color-warn:        #f59e0b;
+    --color-warn-bg:     #fef3c7;
     --color-red:         #b91c1c;   /*  5.41:1 */
     --color-red-dim:     #fecaca;
     --color-red-bg:      #fff5f5;
@@ -203,6 +206,11 @@
         0%   { box-shadow: 0 0 0 0 rgba(22, 101, 52, .5); }
         70%  { box-shadow: 0 0 0 6px rgba(22, 101, 52, 0); }
         100% { box-shadow: 0 0 0 0 rgba(22, 101, 52, 0); }
+    }
+    /* The databases card, when a blocked save sends the user back to it. */
+    @keyframes attention {
+        0%, 60% { background-color: color-mix(in srgb, var(--color-amber) 14%, transparent); }
+        100%    { background-color: transparent; }
     }
     @keyframes slide-in {
         from { transform: translateX(30px); opacity: 0; }
@@ -308,16 +316,18 @@
                max-tablet:col-start-1 max-compact:gap-2.5 max-compact:px-3;
     }
 
+    /* One white sheet. The grey ground was only there to make the white
+       panels on it read as panels, and there are no panels any more. */
     .workspace {
-        @apply col-start-2 row-start-2 min-w-0 overflow-y-auto bg-bg
+        @apply col-start-2 row-start-2 min-w-0 overflow-y-auto bg-surface
                max-tablet:col-start-1;
     }
 
     /* Every panel sits on this rail, so the dashboard keeps one gutter and
        one measure no matter how wide the display is. */
     .workspace-inner {
-        @apply mx-auto flex w-full max-w-[1720px] flex-col gap-5 p-6
-               max-laptop:gap-4 max-laptop:p-4 max-compact:gap-3 max-compact:p-3;
+        @apply mx-auto flex w-full max-w-[1720px] flex-col px-8 pt-5 pb-10
+               max-laptop:px-5 max-compact:px-3.5 max-compact:pt-3;
     }
 
     /* ── footer ─────────────────────────────────────────────────────
@@ -396,52 +406,70 @@
                no-underline transition-[background-color,color] duration-100;
     }
     .nav-item:hover  { @apply bg-surface2 text-ink; }
-    .nav-item.active { @apply border-accent-dim bg-accent-glow text-accent font-medium; }
+    .nav-item.active { @apply bg-accent-glow text-accent font-medium; }
     .nav-icon        { @apply size-4 shrink-0 opacity-70; }
     .nav-item.active .nav-icon { @apply opacity-100; }
+    .fresh-btn { @apply w-full bg-transparent text-left font-[inherit]; }
+    .fresh-btn:hover { @apply bg-red/10 text-red; }
+    .fresh-btn:disabled { @apply cursor-wait opacity-60; }
 
-    /* ── cards ──────────────────────────────────────────────────────
-       One panel primitive for both the KPI strip and the setup steps. */
+    /* ── sections ───────────────────────────────────────────────────
+       The page reads as one document: each step is a heading and what
+       follows it, and a hairline above is all that separates one from the
+       next. Nothing is boxed for the sake of grouping — only the things a
+       user operates (inputs, the sample table, the console) have edges.
+       The class names are the old card vocabulary, kept so the markup
+       and the JS that builds parts of it did not have to move.          */
     .card {
-        @apply overflow-hidden rounded-xl border border-edge-soft bg-surface;
-        box-shadow: 0 1px 2px rgba(13, 17, 23, .05), 0 1px 3px rgba(13, 17, 23, .04);
+        @apply border-t border-edge-soft bg-transparent;
     }
+    /* A numbered step is a chapter, not a paragraph: a hairline alone let
+       the five run together into one long form. Each opens on a heavier
+       rule with air above it, so where one step ends and the next begins
+       is seen before anything is read. */
+    .card:has(.step-num) {
+        @apply mt-8 border-t-2 border-edge max-compact:mt-6;
+    }
+    .card:has(.step-num):first-child { @apply mt-0; }
     .card-head {
-        @apply flex flex-wrap items-center gap-3 border-b border-edge-soft
-               px-5 py-3.5 max-compact:gap-2 max-compact:px-3.5 max-compact:py-3;
+        @apply flex flex-wrap items-center gap-3 pt-5 pb-3
+               max-compact:gap-2 max-compact:pt-4;
     }
-    .card-title  { @apply text-[15px] font-semibold tracking-[-0.01em] text-ink; }
+    .card-title  { @apply text-[16px] font-semibold tracking-[-0.01em] text-ink; }
     .card-sub    { @apply font-mono text-[10px] text-ink-mid; }
     .card-actions{ @apply ml-auto flex flex-wrap items-center gap-1.5; }
-    .card-body   { @apply p-5 max-compact:p-3.5; }
-    .card-body-flush { @apply p-0; }
+    /* Indented under the title, past the step number, so the numbers form
+       a margin of their own down the page. A phone cannot spare that. */
+    .card-body   { @apply pb-6 pl-10 max-compact:pl-8 max-compact:pb-5; }
+    /* A section with no step number (runs, results) has no margin to
+       indent past, so its list starts under its own title. */
+    .card:not(:has(.step-num)) .card-body { @apply pl-0; }
 
-    /* ── KPI strip ──────────────────────────────────────────────── */
+    /* ── status line ────────────────────────────────────────────────
+       What this machine and this run stand at, as one line of facts
+       rather than a row of tiles: label over value, side by side, wrapping
+       on a narrow screen. */
     .kpi-strip {
-        @apply grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-4
-               max-laptop:gap-3 max-tablet:grid-cols-2 max-phone:grid-cols-1;
+        @apply flex flex-wrap gap-x-10 gap-y-3 pb-5
+               max-laptop:gap-x-8 max-compact:gap-x-6;
     }
-    .kpi {
-        @apply flex min-w-0 flex-col justify-between rounded-xl border
-               border-edge-soft bg-surface px-4 py-3.5 max-compact:px-3 max-compact:py-3;
-        box-shadow: 0 1px 2px rgba(13, 17, 23, .05), 0 1px 3px rgba(13, 17, 23, .04);
-    }
+    .kpi { @apply flex min-w-0 flex-col; }
     .kpi-label {
-        @apply mb-2 font-mono text-[10px] font-semibold uppercase
+        @apply mb-1 font-mono text-[10px] font-semibold uppercase
                tracking-[0.6px] text-ink-mid;
     }
     .kpi-value {
         @apply min-w-0 truncate font-mono text-[13px] font-medium text-ink;
     }
     /* The release beside the pipeline's name. Never shrunk: on a narrow
-       card the name truncates first, since which version runs is the half
+       line the name truncates first, since which version runs is the half
        that cannot be guessed from the rest of the page. */
     .pipe-rev {
         @apply shrink-0 font-mono text-[11px] text-ink-dim;
     }
     .pipe-rev:empty { @apply hidden; }
 
-    .stat-value          { @apply font-mono text-[26px] font-medium leading-none text-ink; }
+    .stat-value          { @apply font-mono text-[13px] font-medium text-ink; }
     .stat-value.has-data { @apply text-green; }   /* green when > 0 */
 
     /* ── status dot ─────────────────────────────────────────────── */
@@ -556,12 +584,63 @@
     .sample-count.validated { @apply text-green; }
 
     /* ── step markers ───────────────────────────────────────────── */
+    /* A filled disc rather than a bare digit, so the start of each step is
+       a mark in the margin and not just one more line of type. Same width
+       as before, so the body's indent still lines up under the title. */
+    /* Grey until the step is ready, green once it is — the same two states
+       as the steps bar above. */
     .step-num {
-        @apply flex size-7 shrink-0 items-center justify-center rounded-lg
-               border border-accent-dim bg-accent-glow font-mono text-xs
-               font-semibold text-accent;
+        @apply flex size-7 shrink-0 items-center justify-center rounded-full
+               border border-edge bg-surface2 font-mono text-[13px] font-semibold text-ink
+               max-compact:size-6 max-compact:text-[12px];
     }
-    .step-num.done { @apply border-green-dim bg-green-bg text-green; }
+    .step-num.done { @apply border-green text-white; }
+    .step-num.done { @apply bg-green; }
+
+    /* ── steps bar ──────────────────────────────────────────────────
+       The five steps as a process diagram: solid chevrons, each notched
+       to take the point of the one before it, pinned to the top of the
+       scroll. Blue is where the page is, green what is done, grey what
+       is still to do — and the number and the label say it again, so
+       none of it rests on colour alone.                                 */
+    :root { --steps-h: 3.5rem; }
+    .steps-bar {
+        @apply sticky top-0 z-20 -mx-1 flex bg-surface px-1 py-2.5;
+        height: var(--steps-h);
+    }
+    .chev {
+        @apply relative -ml-2 flex min-w-0 flex-1 items-center justify-center gap-2
+               bg-surface2 pr-4 pl-6 font-mono text-[11.5px] font-semibold
+               text-ink no-underline transition-[background-color,filter] duration-150
+               max-compact:pr-2.5 max-compact:pl-4;
+        clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 50%,
+                           calc(100% - 14px) 100%, 0 100%, 14px 50%);
+    }
+    .chev:first-child {
+        @apply ml-0 rounded-l-md pl-4 max-compact:pl-2.5;
+        clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 50%,
+                           calc(100% - 14px) 100%, 0 100%);
+    }
+    .chev:hover      { filter: brightness(0.94); }
+    .chev.done       { @apply bg-green text-white; }
+    /* Where you are is marked, not filled: the fill says whether the step
+       is ready, grey or green, and scrolling must not change that. */
+    .chev.current    { box-shadow: inset 0 -3px 0 var(--color-accent); }
+    .chev.current .chev-label { @apply underline decoration-2 underline-offset-4; }
+    /* The outline would be cut by the chevron's own shape, so focus is
+       marked on the label instead. */
+    .chev:focus-visible { outline: none; }
+    .chev:focus-visible .chev-label { @apply underline underline-offset-2; }
+    .chev-num   { @apply shrink-0; }
+    .chev-label { @apply truncate; }
+    /* A phone has room for five numbers and one word: the word is the
+       step the page is on. */
+    @media (max-width: 600px) {
+        .chev:not(.current) .chev-label { @apply hidden; }
+        .chev.current { flex-grow: 3; }
+    }
+    /* A section scrolled to from the bar stops below it, not under it. */
+    #view-config .card { scroll-margin-top: calc(var(--steps-h) + 0.5rem); }
 
     /* ── run / stop ─────────────────────────────────────────────────
        The one filled control on the page: on a dashboard the primary
@@ -597,6 +676,8 @@
                px-3 py-1.5 font-mono text-[11px] font-medium text-ink-muted
                transition-[background-color,color,border-color] duration-100;
     }
+    /* inline-flex would otherwise win over the hidden attribute. */
+    .btn[hidden]       { @apply hidden; }
     .btn:hover         { @apply bg-surface2 text-ink border-edge2; }
     .btn-primary       { @apply border-accent-dim bg-accent-glow text-accent; }
     .btn-primary:hover { @apply border-accent bg-accent text-white; }
@@ -748,8 +829,7 @@
 
     /* ── validation errors ──────────────────────────────────────── */
     .error-list {
-        @apply mt-4 hidden rounded-lg border border-red-dim border-l-[3px]
-               border-l-red bg-red-bg px-4 py-3;
+        @apply mt-4 hidden border-l-2 border-red py-1 pl-4;
     }
     .error-list.show { @apply block; }
     .error-list-header {
@@ -768,6 +848,16 @@
                max-compact:max-h-[220px];
     }
     table.samples { @apply w-full border-collapse font-mono text-[11px]; }
+    /* Says what the column accepts, on hover or focus (see #tip). */
+    table.samples thead th[data-tip]:not([data-tip=""]) {
+        @apply cursor-help underline decoration-dotted underline-offset-2;
+    }
+    .tip {
+        @apply pointer-events-none fixed z-[10000] max-w-[320px] rounded border
+               border-edge2 bg-surface px-2.5 py-1.5 text-[11.5px] leading-snug
+               text-ink shadow-md;
+    }
+    .tip[hidden] { @apply hidden; }
     table.samples thead th {
         @apply sticky top-0 z-10 whitespace-nowrap border-b border-edge
                bg-surface2 px-3 py-2.5 text-left text-[9px] font-semibold
@@ -782,7 +872,14 @@
     }
     table.samples tbody td input:focus { @apply bg-surface2; }
     table.samples tbody td input[type="date"] { @apply cursor-pointer; color-scheme: light; }
-    table.samples tbody td input:invalid { box-shadow: inset 2px 0 0 var(--color-red); }
+    /* All four sides, so a bad cell reads as a box to fix, not a margin mark. */
+    table.samples tbody td input:invalid { box-shadow: inset 0 0 0 1.5px var(--color-red); }
+    /* A sheet being dragged over the table, ready to drop. */
+    .tbl-wrap.drop-on {
+        @apply border-accent bg-accent-glow;
+        outline: 2px dashed var(--color-accent);
+        outline-offset: -6px;
+    }
 
     /* Locked table */
     .tbl-locked table.samples tbody td input { @apply pointer-events-none text-ink-dim; }
@@ -823,7 +920,7 @@
     }
     .fb-overlay[hidden] { @apply hidden; }
     .fb-modal {
-        @apply flex max-h-full min-h-[min(420px,100%)] w-full max-w-[720px] flex-col overflow-hidden
+        @apply flex h-[min(600px,100%)] max-h-full w-full max-w-[880px] flex-col overflow-hidden
                rounded-xl border border-edge-soft bg-surface animate-slide-in
                max-compact:h-full max-compact:max-h-none max-compact:rounded-none;
         box-shadow: 0 12px 40px rgba(13, 17, 23, .28);
@@ -898,10 +995,6 @@
     .fb-row.file.inert { @apply cursor-default; }
     .fb-row.file.inert:hover { @apply bg-transparent; }
     .fb-row.sel       { @apply border-accent-dim bg-accent-glow text-accent; }
-    .fb-row.sel::after {
-        content: '✓';
-        @apply ml-1 text-[11px] font-semibold text-accent;
-    }
     .fb-ico  { @apply w-3 shrink-0 text-center text-ink-mid; }
     .fb-name { @apply min-w-0 flex-1 truncate; }
     .fb-meta { @apply shrink-0 text-[10px] text-ink-mid; }
@@ -920,13 +1013,116 @@
     .fb-foot .btn[disabled] { @apply cursor-not-allowed opacity-40; }
     .fb-foot .btn[disabled]:hover { @apply border-accent-dim bg-accent-glow text-accent; }
 
+    /* ── the dialog's own layout ────────────────────────────────────
+       The Mac open dialog's, since "import sheet" opens that one: a
+       sidebar of places, a toolbar with back / forward and a path, a
+       listing in columns. Scoped to the modal — the results card shares
+       the row vocabulary above and none of this. */
+    .fb-modal .fb-bar { @apply flex-nowrap max-compact:flex-wrap; }
+    .fb-nav { @apply flex shrink-0 items-center gap-0.5; }
+    .fb-navbtn {
+        @apply inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md
+               border border-edge-soft bg-surface text-ink-dim transition-colors duration-100;
+    }
+    .fb-navbtn:hover:not([disabled]) { @apply bg-surface2 text-accent; }
+    .fb-navbtn[disabled] { @apply cursor-default opacity-35; }
+    /* Above the launch folder "up" is a request, not a move. */
+    .fb-navbtn.locked { @apply border-amber text-amber; }
+    .fb-path, .fb-search {
+        @apply h-7 min-w-0 rounded-md border border-edge-soft bg-surface px-2.5
+               font-mono text-[11.5px] text-ink outline-none
+               focus:border-accent focus:ring-2 focus:ring-accent-glow;
+    }
+    /* On a phone the path is a line of its own: squeezed beside the
+       buttons it would show a dozen characters of the middle. */
+    .fb-path   { @apply flex-1 max-compact:order-last max-compact:basis-full; }
+    .fb-search { @apply w-[150px] shrink-0 max-compact:w-full max-compact:flex-1; }
+
+    .fb-main { @apply flex min-h-0 flex-1 max-compact:flex-col; }
+    .fb-side {
+        @apply flex w-[170px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-edge-soft
+               bg-bg px-2 py-2.5
+               max-compact:w-auto max-compact:flex-row max-compact:items-center
+               max-compact:overflow-x-auto max-compact:border-r-0 max-compact:border-b
+               max-compact:py-1.5;
+    }
+    .fb-side-head {
+        @apply px-2 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.5px] text-ink-mid
+               first:pt-0 max-compact:hidden;
+    }
+    .fb-place {
+        @apply flex shrink-0 cursor-pointer items-center gap-2 rounded-md border-none
+               bg-transparent px-2 py-1 text-left text-[12px] text-ink-dim
+               transition-colors duration-100;
+    }
+    .fb-place span { @apply min-w-0 truncate; }
+    .fb-place svg  { @apply shrink-0 text-accent; }
+    .fb-place:hover { @apply bg-surface2 text-ink; }
+    .fb-place.on    { @apply bg-accent-glow font-medium text-accent; }
+
+    .fb-pane { @apply flex min-h-0 min-w-0 flex-1 flex-col; }
+    .fb-cols, .fb-modal .fb-row {
+        @apply grid items-center gap-x-3;
+        grid-template-columns: 18px minmax(0, 1fr) 72px 118px;
+    }
+    @media (width < 600px) {
+        .fb-cols, .fb-modal .fb-row { grid-template-columns: 18px minmax(0, 1fr) 64px; }
+        .fb-cols .when, .fb-modal .fb-meta.when { display: none; }
+    }
+    .fb-cols {
+        @apply border-b border-edge-soft px-4.5 py-1;
+    }
+    /* The icon column has no heading; the name's starts over its text. */
+    .fb-col.name { grid-column: 2; }
+    .fb-col {
+        @apply cursor-pointer border-none bg-transparent p-0 text-left text-[10.5px]
+               font-semibold text-ink-mid hover:text-ink;
+    }
+    .fb-col.size, .fb-col.when { @apply text-right; }
+    .fb-col.on { @apply text-ink; }
+    .fb-col.on::after { content: ' ' attr(data-dir); @apply text-[8px]; }
+
+    .fb-modal .fb-list { @apply px-1.5 py-1 outline-none; }
+    .fb-modal .fb-row {
+        @apply select-none rounded-md py-[5px] font-sans text-[12.5px];
+    }
+    .fb-modal .fb-ico { @apply flex w-auto justify-center; }
+    .fb-modal .fb-row.dir .fb-ico { @apply text-accent; }
+    .fb-modal .fb-row.seq .fb-ico { @apply text-green; }
+    .fb-modal .fb-meta { @apply text-right font-mono text-[10.5px]; }
+    .fb-modal .fb-row.inert { @apply opacity-45; }
+    /* Selected the way a file dialog selects: a solid bar, white text. */
+    .fb-modal .fb-row.sel,
+    .fb-modal .fb-row.sel .fb-name,
+    .fb-modal .fb-row.sel .fb-meta,
+    .fb-modal .fb-row.sel .fb-ico { @apply border-transparent bg-accent text-white; }
+    .fb-modal .fb-row.sel .fb-name, .fb-modal .fb-row.sel .fb-meta,
+    .fb-modal .fb-row.sel .fb-ico { @apply bg-transparent; }
+    .fb-list:not(:focus-within) .fb-row.sel { @apply bg-ink-mid; }
+
+    /* Finder's path bar, under the listing. */
+    .fb-modal .fb-crumbs {
+        @apply flex-none flex-nowrap overflow-x-auto border-t border-edge-soft px-4 py-1.5;
+    }
+    .fb-modal .fb-sep { @apply px-0.5; }
+    .fb-choice {
+        @apply min-w-0 flex-1 truncate font-mono text-[11px] text-ink-dim;
+    }
+
     /* ── terminal (lines built in JS, one element per line) ─────────
        No frame of its own: it fills a flush card body, and the card's
        border and overflow-hidden clip it to the rounded corners.      */
     .terminal {
-        @apply overflow-auto bg-term px-5 py-4 font-mono text-xs leading-[1.3]
+        @apply overflow-auto rounded-lg bg-term px-5 py-4 font-mono leading-[1.38]
                text-term-text max-compact:px-3.5 max-compact:py-3;
-        height: clamp(240px, 32vh, 460px);
+        /* Set from the A− / A+ buttons (termApplyPrefs). */
+        font-size: var(--term-size, 12.5px);
+        height: clamp(320px, 46vh, 620px);
+        /* Tabular figures: the counts and percentages nextflow redraws in
+           place stay in their columns instead of shuffling sideways. */
+        font-variant-numeric: tabular-nums;
+        font-variant-ligatures: none;
+        -webkit-font-smoothing: antialiased;
         /* Line height is a terminal's, not prose's: pipeline banners are
            drawn in ASCII, and an underscore only meets the bar on the line
            below it when the lines sit this close. */
@@ -947,6 +1143,69 @@
     /* An empty line is still a line — without something in it the element
        collapses and the blank line the program printed disappears. */
     .term-line:empty::after { content: "\200b"; }
+    /* The line under the pointer, faintly: following one row across a
+       120-column table is otherwise a matter of luck. */
+    .term-line:hover { background: rgb(255 255 255 / .035); }
+    /* Wrapping off: long lines run on and the console scrolls sideways,
+       which is how a wide table is read whole. */
+    .terminal.nowrap { white-space: pre; overflow-wrap: normal; }
+
+    /* Links in a log — written as such by a program (OSC 8), or a web
+       address timon found in the text. Coloured by what surrounds them,
+       underlined so they read as something to click. */
+    .terminal a { color: inherit; text-decoration: underline; text-underline-offset: 2px;
+                  text-decoration-color: rgb(255 255 255 / .35); }
+    .terminal a:hover { text-decoration-color: currentColor; }
+    .terminal a.term-link { color: var(--color-ansi-br-blue); }
+    .terminal .t-proc { color: var(--color-ansi-br-cyan); }
+    /* A task's work folder, named on hover: nextflow links the hash to it,
+       but a page cannot open a file:// address. */
+    .terminal [data-path] { cursor: help; }
+
+    .term-wrap { @apply relative flex min-h-0 flex-1 flex-col; }
+    .term-latest {
+        @apply absolute bottom-3 left-1/2 -translate-x-1/2 cursor-pointer rounded-full
+               border border-[#3d4759] bg-[#252c3b] px-3 py-1 font-mono text-[11px]
+               text-term-text shadow-lg hover:bg-[#303a4d];
+    }
+    .term-latest[hidden] { @apply hidden; }
+
+    /* The console's view controls: small, grouped, and quiet until used. */
+    .term-tools {
+        @apply inline-flex items-center overflow-hidden rounded-md border border-edge2;
+    }
+    .term-tool {
+        @apply inline-flex h-[26px] min-w-[28px] cursor-pointer items-center justify-center
+               border-none border-r border-edge2 bg-transparent px-1.5 font-mono text-[11px]
+               font-semibold text-ink-muted transition-colors duration-100;
+    }
+    .term-tool + .term-tool { border-left: 1px solid var(--color-edge2); }
+    .term-tool:hover:not([disabled]) { @apply bg-surface2 text-accent; }
+    .term-tool[disabled] { @apply cursor-default opacity-35; }
+    .term-tool[aria-pressed="true"] { @apply bg-accent-glow text-accent; }
+    #term-expand[aria-pressed="true"] { @apply bg-transparent text-ink-muted; }
+    #term-expand .when-on, #term-expand[aria-pressed="true"] .when-off { display: none; }
+    #term-expand[aria-pressed="true"] .when-on { display: inline; }
+
+    /* Widened: the card lifted over the page, nearly edge to edge, the
+       page dimmed and held still behind it. The same element — the run
+       keeps feeding it — so nothing is redrawn. */
+    /* Only the docked console has an edge to drag. */
+    .dock-grip { display: none; }
+    @media (min-width: 1500px) { .console-dock:not(.expanded) .dock-grip { display: block; } }
+    .card.console-dock.expanded {
+        position: fixed !important;
+        inset: 18px 24px;
+        z-index: 65;
+        height: auto !important;
+        margin: 0 !important;
+        @apply flex flex-col rounded-xl border border-edge-soft bg-surface px-5 pb-5 pt-3
+               max-compact:inset-0 max-compact:rounded-none max-compact:px-2 max-compact:pb-2;
+        box-shadow: 0 0 0 100vmax rgb(13 17 23 / .55), 0 18px 50px rgb(13 17 23 / .4);
+    }
+    .console-dock.expanded .card-body { @apply flex min-h-0 flex-1 flex-col; }
+    .console-dock.expanded .terminal  { @apply min-h-0 flex-1; height: auto; }
+    body.console-open { @apply overflow-hidden; }
 
     /* The cursor, while something is running. A block that blinks is the
        one thing that says "this is still going" without a word. */
@@ -972,10 +1231,14 @@
        attributes a command-line tool actually uses are carried over; cursor
        moves and erasing are obeyed in JS, and anything else is dropped
        rather than printed as the mojibake it would otherwise be. */
-    .terminal .a-bold      { @apply font-medium; }
+    .terminal .a-bold      { @apply font-semibold; }
     .terminal .a-dim       { @apply opacity-70; }
     .terminal .a-italic    { @apply italic; }
     .terminal .a-underline { @apply underline; }
+    .terminal .a-strike    { @apply line-through; }
+    /* A background a program set is a band, so it gets a hair of padding
+       to read as one instead of clipping the letters at its edges. */
+    .terminal .a-bg        { border-radius: 2px; box-decoration-break: clone; }
     .terminal .a-black     { color: var(--color-ansi-black); }
     .terminal .a-red       { color: var(--color-ansi-red); }
     .terminal .a-green     { color: var(--color-ansi-green); }
@@ -996,13 +1259,36 @@
     /* On a wide display the console docks beside the setup steps and runs
        the full height of the viewport instead of scrolling away. */
     @media (min-width: 1500px) {
-        .console-dock {
-            @apply sticky top-6 flex flex-col;
-            height: calc(100dvh - var(--topbar-h) - 3rem);
+        #config-grid {
+            grid-template-columns: minmax(0, 1fr) var(--dock-w, var(--dock-default));
+            align-items: start;
+        }
+        /* The edge that widens it: a strip on the gap side, a line on hover. */
+        .dock-grip {
+            position: absolute; top: 0; bottom: 0; left: -26px; width: 16px;
+            cursor: col-resize; z-index: 5; touch-action: none;
+        }
+        .dock-grip::after {
+            content: ""; position: absolute; top: 12px; bottom: 12px; left: 7px; width: 2px;
+            border-radius: 1px; background: transparent; transition: background .12s;
+        }
+        .dock-grip:hover::after, .dock-grip:focus-visible::after,
+        body.dock-dragging .dock-grip::after { background: var(--color-accent); }
+        .dock-grip:focus-visible { outline: none; }
+        body.dock-dragging { cursor: col-resize; user-select: none; }
+        .card.console-dock {
+            /* Level with step 1 beside it, not spaced like the step below. */
+            @apply mt-0 flex flex-col;
+            position: sticky;
+            top: var(--steps-h);
+            height: calc(100dvh - var(--topbar-h) - var(--footer-h) - var(--steps-h) - 2rem);
         }
         .console-dock .card-body { @apply flex min-h-0 flex-1 flex-col; }
         .console-dock .terminal  { @apply min-h-0 flex-1; height: auto; }
     }
+    /* The card head has the console's tools and two buttons to fit; on a
+       narrow card the tools go first to their own line. */
+    .console-dock .card-head { @apply flex-wrap; }
 
     /* ── toasts (created in JS) ─────────────────────────────────── */
     .toast {
@@ -1019,31 +1305,21 @@
        stacked vertically read faster than three thumbnails the eye has to
        compare side by side, and it costs far less height on a phone. */
     .pipe-list {
-        @apply flex flex-col gap-3;
+        @apply flex flex-col;
     }
+    /* A row, picked by the bar down its left edge and its name in accent —
+       two cues, so the choice never rests on colour alone. */
     .pipeline-card {
-        @apply relative flex cursor-pointer items-center gap-3 overflow-hidden
-               rounded-lg border border-edge-soft bg-surface py-2 pl-2 pr-8
-               transition-[border-color,box-shadow] duration-150;
+        @apply relative flex cursor-pointer items-center gap-3 rounded-r-md
+               border-l-2 border-transparent py-2 pl-3 pr-8
+               transition-[background-color,border-color] duration-150;
     }
-    .pipeline-card::before {
-        content: '';
-        @apply pointer-events-none absolute inset-0 bg-accent-glow opacity-0
-               transition-opacity duration-150;
-    }
-    .pipeline-card:hover { @apply border-edge2; box-shadow: 0 2px 8px rgba(13, 17, 23, .07); }
-    .pipeline-card:hover::before { @apply opacity-50; }
-    .pipeline-card.selected { @apply border-accent; }
-    .pipeline-card.selected::before { @apply opacity-100; }
-    /* Selected gets a mark, not just a tint: the tint alone is a colour-only
-       cue, and at 7% it is easy to miss. Centred on the row now that the
-       row's height varies with its text rather than sitting in a fixed
-       corner. */
+    .pipeline-card:hover { @apply bg-bg; }
+    .pipeline-card.selected { @apply border-accent bg-accent-glow; }
     .pipeline-card.selected::after {
         content: '✓';
-        @apply absolute right-3 top-1/2 flex size-5 -translate-y-1/2
-               items-center justify-center rounded-full bg-accent
-               text-[11px] font-semibold text-white;
+        @apply absolute right-3 top-1/2 -translate-y-1/2 text-[13px]
+               font-semibold text-accent;
     }
 
     /* The picture is now a fixed-size thumbnail beside the text instead of
@@ -1052,8 +1328,8 @@
        itself uncropped whatever its own aspect — the letterboxing is the
        card's own surface, not a tile of another colour, same as before. */
     .pipe-icon {
-        @apply flex h-14 w-20 shrink-0 items-center justify-center
-               overflow-hidden rounded-md bg-surface2;
+        @apply flex h-11 w-16 shrink-0 items-center justify-center
+               overflow-hidden rounded bg-surface2;
     }
     .pipe-shot { @apply block h-full w-full object-contain; }
     /* The emoji fallback is type, not artwork, but sits in the same box. */
@@ -1075,8 +1351,10 @@
        card instead of a modal, so the two listings on this page cannot
        drift apart. Only what a panel needs and a dialog does not is
        here. */
+    /* Pulled out by the rows' own padding, so a name lines up with the
+       title above it and the hover tint is what overhangs. */
     .rs-list {
-        @apply overflow-y-auto p-1.5;
+        @apply -mx-3 overflow-y-auto py-1.5;
         /* Grows with the folder rather than standing at one height: a run
            with three outputs should not be shown in a half-empty pane, and
            one with three hundred still has to stop somewhere. */
@@ -1108,6 +1386,8 @@
                text-ink-muted no-underline transition-colors duration-100;
     }
     .rs-dl:hover { @apply bg-surface2 text-accent; }
+    /* The crumbs are a line under the title here, not a toolbar band. */
+    .results-card .fb-bar { @apply bg-transparent px-0 pt-0 max-compact:px-0; }
     /* "up" at the top of the output folder: still there, plainly spent. */
     .results-card .btn[disabled] { @apply cursor-not-allowed opacity-40; }
     .results-card .btn[disabled]:hover { @apply border-edge2 bg-transparent text-ink-muted; }
@@ -1149,7 +1429,7 @@
        facts to the right — because this is one more list to pick from, and
        a third idiom would only be a third thing to learn. */
     .runs-list {
-        @apply overflow-y-auto p-1.5;
+        @apply -mx-3 overflow-y-auto py-1.5;
         min-height: 160px;
         max-height: clamp(320px, 60vh, 700px);
     }
@@ -1178,9 +1458,8 @@
        Amber rather than red: writing into a folder that has results in it is
        a thing to know, not a thing that is wrong. */
     .restart-note {
-        @apply mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md
-               border border-amber/30 bg-amber/8 px-3 py-2 font-mono
-               text-[11px] leading-snug text-ink-dim;
+        @apply mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-l-2
+               border-amber py-1 pl-3 font-mono text-[11px] leading-snug text-ink-dim;
     }
     /* The mark travels with the sentence rather than wrapping away from it
        when the note goes to two lines on a phone. The floor is what sends
@@ -1188,35 +1467,40 @@
        squeezed into a column beside it; capped at the note's own width so a
        narrow phone still has nothing to scroll sideways. */
     .restart-line {
-        @apply flex flex-1 items-baseline gap-2;
+        @apply flex flex-1 items-baseline gap-2 text-ink;
         min-width: min(18rem, 100%);
     }
     /* The one mark that says this is a warning and not a caption. */
     .restart-mark { @apply shrink-0 font-semibold text-amber; }
     .restart-note .check-item { @apply shrink-0 text-ink; }
+    /* What run will do, on a line of its own under the choice. */
+    .restart-hint { @apply basis-full text-ink-dim; }
 
     /* ── reference databases ────────────────────────────────────── */
-    /* The line saying a run is waiting on a database, in the same amber as
-       every other "this needs a decision" block on the page: a database that
-       is not on the machine is not an error, it is an errand. */
-    .db-note {
-        @apply mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md
-               border border-amber/30 bg-amber/8 px-3 py-2.5 font-mono
-               text-[11px] leading-snug text-ink-dim;
+    /* A machine that cannot run anything yet: the engine tiles' "not found"
+       spelled out as steps. Amber like every other errand; the commands wrap
+       rather than scroll, so a phone shows all of one. */
+    .setup-note {
+        @apply mb-5 grid gap-3 border-l-2 border-amber py-1 pl-4
+               font-mono text-[11px] leading-relaxed text-ink-dim;
     }
-    .db-note[hidden] { @apply hidden; }
+    .setup-head  { @apply mb-1 flex items-center gap-2 font-semibold text-ink; }
+    .setup-steps { @apply grid list-decimal gap-1 pl-5; }
+    .setup-steps a { @apply text-accent underline underline-offset-2; }
+    .setup-code {
+        @apply mt-1 block rounded bg-surface2 px-2 py-1 break-all text-ink select-all;
+    }
 
     /* A reopened run held exactly as it ran. Accent rather than amber:
        nothing here is waiting on a decision — it says what running will do. */
     .pinned-note {
-        @apply mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md
-               border border-accent-dim bg-accent-glow px-3 py-2.5 font-mono
-               text-[11px] leading-snug text-ink-dim;
+        @apply mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-l-2
+               border-accent py-1 pl-3 font-mono text-[11px] leading-snug text-ink-dim;
     }
     .pinned-note[hidden] { @apply hidden; }
     .pinned-mark { @apply shrink-0 font-semibold text-accent; }
     .db-row {
-        @apply mb-1.5 rounded-md border border-edge-soft bg-surface2/40 px-3.5 py-3;
+        @apply border-b border-edge-soft py-2.5 first:pt-0 last:border-b-0;
     }
     /* Wraps on a phone so the chip and a row's own install button drop
        beneath the name rather than pushing the card sideways. */
@@ -1229,9 +1513,28 @@
                uppercase tracking-[0.5px];
     }
     /* Neutral while it is arriving; the two outcomes override it. */
-    .db-chip     { @apply border-edge2 text-ink-mid; }
-    .db-chip.ok  { @apply border-green/50 text-green; }
-    .db-chip.bad { @apply border-amber text-amber; }
+    /* Black text in every state; the border alone says which. */
+    .db-chip     { @apply border-edge2 text-ink; }
+    .db-chip.ok  { @apply border-green/50; }
+    /* Missing and read by this run: the one state that holds it back, so a
+       filled yellow-orange warning rather than an outline. */
+    .db-chip.bad { @apply border-warn bg-warn; }
+    .db-chip.bad::before { content: "⚠ "; }
+    /* The box turning on the step a database is read by: the form's own
+       flag, drawn beside the database instead of in the form. */
+    .db-step {
+        @apply inline-flex cursor-pointer select-none items-center gap-2 rounded
+               border border-edge2 bg-surface px-2.5 py-1 text-[12px] font-medium
+               text-ink transition-colors hover:border-accent;
+    }
+    .db-step input {
+        @apply h-4 w-4 cursor-pointer;
+        accent-color: var(--color-accent);
+    }
+    .db-step:has(input:checked) { @apply border-accent bg-accent-glow font-semibold; }
+    /* Ticked and the database is missing: the step will not run without it. */
+    .db-step.warn:has(input:checked) { @apply border-warn bg-warn-bg; }
+    .db-step:has(input:disabled) { @apply cursor-not-allowed opacity-50 hover:border-edge2; }
     /* Where timon looked. The path is the actionable half of "missing". */
     .db-where    { @apply mt-1 break-all font-mono text-[10.5px] text-ink-mid; }
     .db-hint     { @apply mt-2 text-[11px] leading-[1.5] text-ink-dim; }
@@ -1281,6 +1584,20 @@
                text-[10.5px] text-ink-mid;
     }
 
+    /* ── before a workflow is chosen ─────────────────────────────
+       Nothing to configure, describe or install yet: each step after the
+       first says so instead of showing an empty form, and its buttons wait. */
+    #config-save-btn.blocked { @apply cursor-not-allowed opacity-45; }
+    #db-card.attention { animation: attention 1.6s ease; }
+    .pick-first { @apply hidden py-2 text-[13px] text-ink-muted; }
+    .no-pipeline .pick-first { @apply block; }
+    .no-pipeline :is(#db-card, #step-config, #step-samples) .card-body > :not(.pick-first) {
+        @apply hidden;
+    }
+    .no-pipeline :is(#db-card, #step-config, #step-samples) .card-actions {
+        @apply pointer-events-none opacity-40;
+    }
+
     /* ── app lock ───────────────────────────────────────────────── */
     /* Lock everything... */
     .app-locked .section,
@@ -1294,6 +1611,7 @@
        for. */
     .app-locked #cancel-btn,
     .app-locked .sidebar-nav,
+    .app-locked .sidebar-foot,
     .app-locked .results-card,
     .app-locked .section:has(.terminal) {
         @apply pointer-events-auto select-auto opacity-100;

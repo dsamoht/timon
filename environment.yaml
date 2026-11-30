@@ -5,9 +5,6 @@ channels:
 dependencies:
   - python>=3.10
   - nextflow>=26.04.0
-  - flask>=3.0
-  - flask-socketio>=5.3
-  - pandas>=2.0
   - pip
   - pip:
-      - .
+      - timon-gui

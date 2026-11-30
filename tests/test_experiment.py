@@ -5,6 +5,7 @@ tempted to restate: which parameters a save keeps, when a run may start, and
 what happens to the sample sheet on disk.
 """
 
+import csv
 import os
 import shutil
 from dataclasses import replace
@@ -58,6 +59,39 @@ def rows(experiment, path, n=1):
     return out
 
 
+# ── before a workflow is chosen ─────────────────────────────────────────────
+
+@pytest.fixture
+def unchosen(workspace):
+    from timon.app.model.experiment import Experiment
+    return Experiment()
+
+
+def test_nothing_is_chosen_for_the_user(unchosen):
+    assert unchosen.pipeline_id == "" and unchosen.chosen is False
+    assert unchosen.pipeline["columns"] == [] and unchosen.fields() == []
+    assert unchosen.declared_databases() == [] and unchosen.missing_databases() == []
+
+
+def test_nothing_can_run_or_be_tested_without_a_workflow(unchosen):
+    assert unchosen.is_ready() is False
+    assert unchosen.is_testable() is False
+
+
+def test_what_needs_a_workflow_says_so(unchosen, tmp_path):
+    from timon.app.model import NO_WORKFLOW, BadSheet
+    assert unchosen.apply_configuration("run_1", {}) == [NO_WORKFLOW]
+    assert unchosen.set_samples([{"sample_id": "s1"}]) == [NO_WORKFLOW]
+    assert unchosen.scan_folder(str(tmp_path)) == []
+    with pytest.raises(BadSheet, match=NO_WORKFLOW):
+        unchosen.import_sheet(b"sample_id\ns1\n")
+
+
+def test_a_reset_forgets_the_choice(experiment):
+    experiment.reset()
+    assert experiment.chosen is False
+
+
 # ── switching pipelines ──────────────────────────────────────────────────────
 
 def test_an_unknown_pipeline_is_refused(experiment):
@@ -65,10 +99,10 @@ def test_an_unknown_pipeline_is_refused(experiment):
     assert experiment.pipeline_id == "roshab-cli"
 
 
-def test_a_pipeline_that_is_not_offered_cannot_be_switched_to(experiment):
-    """The picker leaves isolate-wf out; a POST naming it is the same rule."""
-    assert "isolate-wf" not in selectable_pipelines()
-    assert experiment.set_pipeline("isolate-wf") is False
+def test_a_pipeline_that_is_not_offered_cannot_be_switched_to(experiment, hidden_pipeline):
+    """The picker leaves it out; a POST naming it is the same rule."""
+    assert hidden_pipeline not in selectable_pipelines()
+    assert experiment.set_pipeline(hidden_pipeline) is False
     assert experiment.pipeline_id == "roshab-cli"
 
 
@@ -144,6 +178,8 @@ def test_the_bracken_lengths_offered_are_the_ones_the_installed_index_has(experi
     index.mkdir(parents=True)
     for length in (150, 75):
         (index / f"database{length}mers.kmer_distrib").touch()
+    with_databases(experiment)
+    (index / "database300mers.kmer_distrib").unlink()
 
     field = next(p for p in experiment.fields() if p["id"] == "bracken_length")
     assert field["enum"] == ["75", "150"]
@@ -169,23 +205,36 @@ def test_a_run_needs_both_a_configuration_and_a_sheet(experiment, reads):
     assert experiment.is_ready() is True
 
 
-def test_a_missing_database_holds_the_run_back(experiment, reads):
-    """What makes the install button mandatory: a whole configuration and a
-    whole sheet still wait for the databases."""
+def test_a_missing_database_holds_the_configuration_back(experiment, reads):
+    """What makes the install button mandatory: the configuration is the step
+    after the databases, and is not saved while one it reads is missing."""
+    from timon.app.model import NO_DATABASES
     path = reads("imports/a.fastq.gz")
-    experiment.apply_configuration("run_1", configuration(experiment))
-    experiment.set_samples(rows(experiment, path))
-    assert experiment.is_ready() is False
+    assert experiment.apply_configuration("run_1", configuration(experiment)) \
+        == [NO_DATABASES]
+    assert experiment.databases_done() is False
 
     with_databases(experiment)
+    assert experiment.databases_done() is True
+    assert experiment.apply_configuration("run_1", configuration(experiment)) == []
+    experiment.set_samples(rows(experiment, path))
     assert experiment.is_ready() is True
 
 
+def test_the_box_that_skips_a_database_counts_in_the_form_being_saved(experiment):
+    """Skipping GTDB-Tk is saved with the form it is in: judged against the
+    last save, ticking it could never let the save through."""
+    experiment.set_pipeline("mag-ont")
+    assert experiment.databases_done(configuration(experiment, skip_gtdbtk=True)) is True
+    assert experiment.apply_configuration(
+        "run_1", configuration(experiment, skip_gtdbtk=True)) == []
+
+
 def test_a_database_the_run_never_reads_does_not_hold_it_back(experiment, reads):
-    """mag-ont skipping bin QA reads no GTDB-Tk data, so none is asked for."""
+    """mag-ont skipping GTDB-Tk reads no GTDB-Tk data, so none is asked for."""
     experiment.set_pipeline("mag-ont")
     path = reads("imports/a.fastq.gz")
-    experiment.apply_configuration("run_1", configuration(experiment, skip_bin_qa=True))
+    experiment.apply_configuration("run_1", configuration(experiment, skip_gtdbtk=True))
     experiment.set_samples(rows(experiment, path))
     assert experiment.is_ready() is True
 
@@ -219,9 +268,9 @@ def test_a_database_that_is_installed_is_not_missing(experiment, installed):
 
 
 def test_a_database_the_run_never_reads_cannot_be_missing(experiment):
-    """mag-ont skipping bin QA reads no GTDB-Tk data, so none is asked for."""
+    """mag-ont skipping GTDB-Tk reads no GTDB-Tk data, so none is asked for."""
     experiment.set_pipeline("mag-ont")
-    experiment.apply_configuration("run_1", configuration(experiment, skip_bin_qa=True))
+    experiment.apply_configuration("run_1", configuration(experiment, skip_gtdbtk=True))
     assert experiment.needed_databases() == []
     assert experiment.missing_databases() == []
 
@@ -296,6 +345,21 @@ def test_a_saved_sheet_holds_the_pipeline_s_columns_in_order(experiment, reads):
     written = open(experiment.samplesheet).read().splitlines()
     assert written[0] == ",".join(experiment.pipeline["columns"])
     assert len(written) == 3
+
+
+def test_a_saved_sheet_ends_its_lines_the_unix_way(experiment, reads):
+    path = reads("imports/a.fastq.gz")
+    experiment.set_samples(rows(experiment, path, n=1))
+    assert b"\r" not in open(experiment.samplesheet, "rb").read()
+
+
+def test_a_cell_with_a_comma_in_it_stays_one_cell(experiment, reads):
+    """Written as a CSV reader reads it, which is what the pipeline does."""
+    path = reads("imports/a,b.fastq.gz")
+    experiment.set_samples(rows(experiment, path, n=1))
+    with open(experiment.samplesheet, newline="") as handle:
+        written = list(csv.DictReader(handle))
+    assert str(path) in written[0].values()
 
 
 def test_a_refused_sheet_is_not_written(experiment):
@@ -499,11 +563,11 @@ def test_resetting_lets_go_of_a_reopened_run(experiment, reads):
 
 
 def test_reopening_a_run_of_a_pipeline_timon_no_longer_offers_is_refused(
-        experiment, reads):
+        experiment, reads, hidden_pipeline):
     record = a_recorded_run(experiment, reads)
     experiment.reset()
     with pytest.raises(RunUnavailable):
-        experiment.restore(replace(record, pipeline_id="isolate-wf"))
+        experiment.restore(replace(record, pipeline_id=hidden_pipeline))
 
 
 def test_reopening_a_run_on_an_engine_the_pipeline_no_longer_declares_is_refused(
@@ -587,3 +651,55 @@ def test_a_reopened_run_says_the_revision_it_will_launch_at(experiment, reads):
 
     assert experiment.revision == "0" * 40
     assert experiment.run_spec()["pipeline"]["revision"] == experiment.revision
+
+
+# ── a sheet and a configuration judged against each other ───────────────────
+
+def mixed_read_types(experiment, reads):
+    """Two mag-ont groups, one mapped with long reads and one with paired
+    short reads: fine per group, refused once every sample maps against
+    every assembly."""
+    row = {column: "" for column in experiment.pipeline["columns"]}
+    path = lambda name: str(reads(f"imports/{name}.fastq.gz"))
+    return [{**row, "sample_id": "a", "group": "g1", "long_reads": path("a")},
+            {**row, "sample_id": "b", "group": "g2", "long_reads": path("b"),
+             "short_reads_1": path("b_1"), "short_reads_2": path("b_2")}]
+
+
+def test_a_sheet_is_judged_under_the_configuration_saved_before_it(experiment, reads):
+    assert experiment.set_pipeline("mag-ont")
+    assert experiment.apply_configuration(
+        "run_1", configuration(experiment, skip_gtdbtk=True, binning_map_mode="all")) == []
+    errors = experiment.set_samples(mixed_read_types(experiment, reads))
+    assert any("one read type" in e for e in errors)
+    assert not experiment.samplesheet
+
+
+def test_a_configuration_is_judged_against_the_sheet_saved_before_it(experiment, reads):
+    assert experiment.set_pipeline("mag-ont")
+    assert experiment.set_samples(mixed_read_types(experiment, reads)) == []
+    errors = experiment.apply_configuration(
+        "run_1", configuration(experiment, skip_gtdbtk=True, binning_map_mode="all"))
+    assert any("one read type" in e for e in errors)
+    assert experiment.params.get("binning_map_mode") != "all"
+    assert experiment.apply_configuration(
+        "run_1", configuration(experiment, skip_gtdbtk=True)) == []
+
+
+# ── antiSMASH: a database only the assembly routes read ──────────────────────
+
+@pytest.mark.parametrize("mode, needed", [("reads", False), ("assembly", True), ("both", True)])
+def test_roshab_reads_the_antismash_databases_only_on_a_route_that_assembles(
+        experiment, mode, needed):
+    assert experiment.set_pipeline("roshab-cli")
+    values = configuration(experiment, mode=mode)
+    assert ("antismash_db" in experiment.needed_databases(values)) is needed
+    assert ("antismash_db" in experiment.missing_databases(values)) is needed
+
+
+def test_the_antismash_databases_are_found_and_passed_not_asked_for(experiment):
+    assert experiment.set_pipeline("roshab-cli")
+    assert "antismash_db" not in {p["id"] for p in experiment.fields()}
+    with_databases(experiment)
+    assert experiment.apply_configuration("run_1", configuration(experiment, mode="assembly")) == []
+    assert experiment.database_paths()["antismash_db"] == str(REFERENCE_DATA["antismash_db"].locate())

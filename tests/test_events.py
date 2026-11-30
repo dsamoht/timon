@@ -12,6 +12,7 @@ all a pid and a log need to be real.
 
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -132,7 +133,10 @@ def test_a_reopened_run_that_failed_shows_its_own_error(console, workspace):
     identifier — for a run reopened to be run again, the error it ended on,
     rather than anything the page might say about it."""
     open_page, experiment = console
-    log = workspace / "failed.log"
+    # Where a run's log always is: a record cannot point the console anywhere else.
+    out_dir = workspace / experiment.output_folder / experiment.exp_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log = Path(model.live.log_path(out_dir))
     log.write_text("N E X T F L O W\nERROR ~ Process `KRAKEN2` terminated with an error\n")
     record = model.history.started(experiment.run_spec(), ["nextflow"], log=str(log))
     model.history.finished(record, model.history.FAILED, 1)
@@ -296,3 +300,17 @@ def test_running_again_straight_away_is_still_watched_to_the_end(console, worksp
     start(page)
     text, _ = collect(page, 9.0)
     assert "after the pause" in text
+
+
+def test_a_fresh_start_stops_the_run_and_reloads_every_page(console, monkeypatch):
+    """Both pages are told, since both are showing a state that is gone."""
+    monkeypatch.setattr(model.fresh, "_docker", lambda *args: None)
+    open_page, experiment = console
+    page, other = open_page(), open_page()
+    page.emit("run_workflow")
+    wait_for(page, "run_state")
+    page.emit("fresh_start")
+    assert wait_for(page, "fresh_done", timeout=40) == {"ok": True}
+    assert wait_for(other, "fresh_done", timeout=5) == {"ok": True}
+    assert experiment.in_flight() == []
+    assert experiment.exp_id == ""

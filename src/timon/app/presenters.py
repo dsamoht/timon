@@ -14,6 +14,8 @@ told.
 
 from __future__ import annotations
 
+import os
+import sys
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +24,7 @@ from ..paths import REFERENCE_DATA, db_root
 from . import model
 from .config import DATABASE_BUNDLE, Config
 from .model import params as P
+from .model import validation as V
 
 
 # ── paths ────────────────────────────────────────────────────────────────────
@@ -49,12 +52,133 @@ def engine_view(engine: model.Engine) -> dict:
             "label": "nextflow not found",
             "detail": f"{engine.binary!r} is not on PATH — "
                       "install it, or set TIMON_NEXTFLOW to its location",
+            "fix": _nextflow_fix(),
         }
     return {
         "ok": True,
         "label": engine.version.replace("nextflow version ", "nextflow ") or "nextflow ready",
         "detail": engine.path,
+        "fix": [],
     }
+
+
+# ── what to do about a missing engine ────────────────────────────────────────
+#
+# A tile saying "not found" is the moment someone is stuck, so it comes with
+# the command that fixes it rather than a word to search for. Each step is
+# {text, code, href}: a sentence, then optionally something to paste or a
+# page to open. Shown on the page and printed by the CLI at startup, which is
+# the only place a --no-browser user would see it.
+
+NEXTFLOW_CONDA = 'conda install -c conda-forge -c bioconda "nextflow>=26.04.0"'
+NEXTFLOW_DOCS = "https://www.nextflow.io/docs/latest/install.html"
+
+ENGINE_DOCS = {
+    "docker": {"darwin": "https://docs.docker.com/desktop/setup/install/mac-install/",
+               "linux":  "https://docs.docker.com/engine/install/"},
+    "singularity": {"": "https://docs.sylabs.io/guides/latest/admin-guide/installation.html"},
+    "apptainer":   {"": "https://apptainer.org/docs/admin/main/installation.html"},
+    "conda":       {"": "https://docs.conda.io/projects/conda/en/latest/user-guide/install/"},
+}
+
+
+def _step(text: str, code: str = "", href: str = "") -> dict:
+    return {"text": text, "code": code, "href": href}
+
+
+def _platform() -> str:
+    return "darwin" if sys.platform == "darwin" else "linux"
+
+
+def _nextflow_fix() -> list[dict]:
+    # conda first: it brings the Java nextflow needs, which is the half of
+    # installing it by hand that people get wrong.
+    return [
+        _step("Install it with conda, which brings the Java it needs:", NEXTFLOW_CONDA),
+        _step("or follow Nextflow's own instructions.", href=NEXTFLOW_DOCS),
+        _step("Already installed somewhere else? Start timon with its path:",
+              "TIMON_NEXTFLOW=/path/to/nextflow timon"),
+        _step("Then reload the timon page."),
+    ]
+
+
+def _container_fix(container: model.Container) -> list[dict]:
+    profile = container.profile
+    if container.found and container.daemon is False:
+        if _platform() == "darwin":
+            start = _step("Start Docker Desktop and wait until it says it is running:",
+                          "open -a Docker")
+        else:
+            start = _step("Start the Docker service:", "sudo systemctl start docker")
+        return [start, _step("Then reload the timon page.")]
+    docs = ENGINE_DOCS.get(profile, {})
+    href = docs.get(_platform()) or docs.get("", "")
+    name = "Docker Desktop" if profile == "docker" and _platform() == "darwin" else profile
+    others = ", ".join(p for p in model.nextflow.CONTAINER_BINARIES if p != profile)
+    return [
+        _step(f"Install {name}.", href=href),
+        _step(f"Or run with another engine ({others}):",
+              "TIMON_PROFILE=<engine> timon"),
+        _step("Then reload the timon page."),
+    ]
+
+
+# Where macOS keeps the switch for a folder, by the folder's place: the
+# privacy service tccutil names, and the words System Settings uses for it.
+_MAC_PRIVACY = (
+    ("~/Documents", "SystemPolicyDocumentsFolder", "Documents Folder"),
+    ("~/Desktop",   "SystemPolicyDesktopFolder",   "Desktop Folder"),
+    ("~/Downloads", "SystemPolicyDownloadsFolder", "Downloads Folder"),
+    ("/Volumes",    "SystemPolicyRemovableVolumes", "Removable Volumes"),
+)
+DOCKER_BUNDLE = "com.docker.docker"
+
+
+def _mac_privacy(folder: str) -> tuple[str, str]:
+    """(tccutil service, System Settings switch) for the folder, if it has one."""
+    for place, service, switch in _MAC_PRIVACY:
+        root = os.path.realpath(os.path.expanduser(place))
+        if folder == root or folder.startswith(root + os.sep):
+            return service, switch
+    return "SystemPolicyAllFiles", ""
+
+
+def _mounts_fix(container: model.Container) -> list[dict]:
+    folder = container.folder
+    reload = _step("Then reload the timon page.")
+    if container.mounts is model.Mounts.NOT_SHARED:
+        return [_step("Open Docker Desktop → Settings → Resources → File sharing, "
+                      "add this folder (or one above it) and press Apply & restart:",
+                      folder), reload]
+    if _platform() != "darwin":
+        return [_step("Make the folder readable by the docker daemon — on SELinux "
+                      "systems a bind mount needs a label, and a rootless daemon "
+                      "cannot enter a home folder it does not own:", folder),
+                reload]
+    service, switch = _mac_privacy(folder)
+    where = (f"turn on {switch} under Docker" if switch
+             else "give Docker Full Disk Access")
+    steps = []
+    settings = (f"Open System Settings → Privacy & Security → Files and Folders and "
+                f"{where}. Full Disk Access for Docker covers every folder.")
+    if container.mounts is model.Mounts.WAITING:
+        steps.append(_step("macOS is probably asking whether Docker may open this "
+                           "folder. Look for the dialog — it can be behind other "
+                           "windows — and choose Allow."))
+        settings = "No dialog? " + settings
+    steps += [
+        _step(settings),
+        _step("Refused once, macOS does not ask again. Reset it, then quit and reopen "
+              "Docker Desktop:", f"tccutil reset {service} {DOCKER_BUNDLE}"),
+        reload,
+    ]
+    return steps
+
+
+def setup_steps(engine_view_: dict, container_view_: dict) -> list[dict]:
+    """What stands between this machine and a run, as the notice lists it."""
+    return [{"label": view["label"], "fix": view["fix"]}
+            for view in (engine_view_, container_view_) if view["fix"]]
 
 
 def _container_label(profile: str, version: str) -> str:
@@ -87,6 +211,7 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} profile",
             "detail": f"nextflow provisions {container.profile} itself — "
                       "nothing for timon to look for on this machine",
+            "fix": [],
         }
     if not container.found:
         return {
@@ -94,6 +219,7 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} not found",
             "detail": f"{container.binary!r} is not on PATH — install it, or "
                       "set TIMON_PROFILE to an engine this machine has",
+            "fix": _container_fix(container),
         }
     if container.daemon is False:
         return {
@@ -101,12 +227,44 @@ def container_view(container: model.Container) -> dict:
             "label": f"{container.profile} not running",
             "detail": f"{container.path} is installed but the {container.profile} "
                       "service is not answering — start it",
+            "fix": _container_fix(container),
+        }
+    if container.mounts in _MOUNT_LABELS:
+        label, detail = _MOUNT_LABELS[container.mounts]
+        return {
+            "ok": False,
+            "label": f"{container.profile} {label}",
+            "detail": f"{detail}: {container.folder}",
+            "fix": _mounts_fix(container),
         }
     return {
         "ok": True,
         "label": _container_label(container.profile, container.version),
         "detail": container.path,
+        "fix": [],
+        # Whether the page should still ask that a container can read the
+        # workspace — asked after the page is up, since the answer can take
+        # as long as a person takes to find a dialog.
+        "check": container.mounts_unchecked,
+        "checking": {
+            "label": f"{container.profile} · checking folder access",
+            "detail": ("a container is reading the output folder — if macOS asks "
+                       "whether Docker may open it, choose Allow"
+                       if _platform() == "darwin"
+                       else "a container is reading the output folder"),
+        },
     }
+
+
+_MOUNT_LABELS = {
+    model.Mounts.WAITING:    ("waiting for access",
+                              "a container could not read the output folder within "
+                              f"{model.nextflow.MOUNT_TIMEOUT} s"),
+    model.Mounts.DENIED:     ("has no access",
+                              "a container sees the output folder empty"),
+    model.Mounts.NOT_SHARED: ("folder not shared",
+                              "the engine refused to bind the output folder"),
+}
 
 
 # ── the run-configuration form ───────────────────────────────────────────────
@@ -152,6 +310,7 @@ def param_sections(experiment: model.Experiment) -> list[dict]:
     values  = experiment.params
     blurbs  = pipe.get("param_groups") or {}
     live    = {p["id"] for p in experiment.active_fields()}
+    moved   = moved_flags(pipe)
     out: list[dict] = []
     index: dict[str, dict] = {}
 
@@ -166,6 +325,9 @@ def param_sections(experiment: model.Experiment) -> list[dict]:
 
     for p in experiment.fields():
         p["active"] = p["id"] in live
+        # Still a field, so it is submitted with the rest; drawn on the
+        # databases card beside the database its step reads.
+        p["moved"] = p["id"] in moved
         if p["type"] == "number":
             p["text"] = number_text(values.get(p["id"], p["default"]))
             p["default_text"] = number_text(p["default"])
@@ -198,7 +360,7 @@ def param_sections(experiment: model.Experiment) -> list[dict]:
 # the machine, once for every run — it is what the install button is frozen
 # by. Whether *this* run has what it reads is asked of the experiment, and
 # only adds a line when the answer is a database outside the bundle (GTDB-Tk,
-# for a mag-ont run that reaches bin QA) or when the run is being held back.
+# for a mag-ont run that classifies its bins) or when the run is being held back.
 
 def size_of(done: int, total: int) -> str:
     """How far along a download is, in the units a file manager would use."""
@@ -282,6 +444,64 @@ def database_view(key: str, present: bool, where, variant: str = "") -> dict:
     }
 
 
+def column_help(pipe: dict) -> dict[str, str]:
+    """What each sample-sheet column accepts, for the hover box on its header.
+
+    Read off the same declarations the save is checked against
+    (validation.validate_samples), so the box says what a refusal would.
+    """
+    required = set(V.required_columns(pipe))
+    either = pipe.get("one_of_columns") or []
+    paired = pipe.get("paired_columns") or []
+    help = {}
+    for column in pipe["columns"]:
+        group = next((g for g in either if column in g), None)
+        pair = next((p for p in paired if column in p), None)
+        if group:
+            others = " or ".join(c for c in group if c != column)
+            need = f"Required unless {others} is given."
+        elif column in required:
+            need = "Required."
+        elif pair:
+            other = " and ".join(c for c in pair if c != column)
+            need = f"Optional, but only together with {other}."
+        else:
+            need = "Optional."
+        accepts = V.column_rule(pipe, column).get("accepts") or (
+            "a path" if column == pipe.get("file_column") else "")
+        help[column] = f"{need} {accepts[:1].upper()}{accepts[1:]}." if accepts else need
+        # A web address is a file nextflow stages itself; validation asks
+        # that it answers (validation._url_errors), and a folder cannot be one.
+        kind = V.column_rule(pipe, column).get("path") or (
+            "any" if column == pipe.get("file_column") else None)
+        if kind in ("file", "any"):
+            help[column] += " An http(s) or ftp address works too, if it can be reached."
+    return help
+
+
+def step_toggle(pipe: dict, key: str) -> dict | None:
+    """The box that turns on the step a database is read by, for its row.
+
+    The first plain flag in the database's condition — "skip geNomad",
+    "classify with GTDB-Tk", mag-ont's "skip GTDB-Tk" — and the value that
+    has the step run. The row ticks the form's own box, so the run still
+    reads one parameter and the form is still what is saved; the other
+    flags of a condition ("only QC") stay in the form, since they turn off
+    more than this one step.
+    """
+    condition = P.database_conditions(pipe).get(key) or {}
+    for flag, wanted in condition.items():
+        if wanted in ([True], [False]):
+            return {"param": flag, "on": wanted[0]}
+    return None
+
+
+def moved_flags(pipe: dict) -> set[str]:
+    """The form boxes drawn on the databases card instead, by step_toggle."""
+    toggles = (step_toggle(pipe, key) for key in pipe.get("reference_data", []))
+    return {t["param"] for t in toggles if t}
+
+
 def databases_view(experiment: model.Experiment,
                    chosen: dict[str, str] | None = None) -> dict:
     """The databases card: the bundle, and whatever else this run is missing.
@@ -296,27 +516,58 @@ def databases_view(experiment: model.Experiment,
     pressed and the page is the thing holding it until then.
     """
     chosen = chosen or {}
-    bundle_missing = model.downloads.bundle_missing()
-    bundle = [database_view(key, key not in bundle_missing,
-                            REFERENCE_DATA[key].locate(), chosen.get(key, ""))
-              for key in DATABASE_BUNDLE]
-
+    declared = experiment.declared_databases()
     missing = experiment.missing_databases()
+    needed = set(experiment.needed_databases())
     paths = experiment.database_paths()
-    # The bundle's own are already rows above, whichever run reads them.
-    extra = [database_view(key, False, paths[key], chosen.get(key, ""))
-             for key in missing if key not in DATABASE_BUNDLE]
+    # Which step of this pipeline reads each one, so a row says what it is for.
+    steps = experiment.pipeline.get("db_steps") or {}
+    pipe = experiment.pipeline
+    # When each is read, as the page evaluates it against the form while it
+    # is being filled in; the same normalised condition the run is held to.
+    conditions = P.database_conditions(pipe)
+
+    def step(key: str) -> dict:
+        return {"used_for": steps.get(key, ""),
+                "condition": conditions.get(key),
+                "toggle": step_toggle(pipe, key)}
+
+    # Only what this pipeline reads: isolate-wf touches neither Kraken2 nor the
+    # genome set, and rows for them would be a download offered to nobody.
+    # The bundle is still installed whole by its button — the pipelines that
+    # read one of the two read both.
+    bundle_missing = model.downloads.bundle_missing()
+    bundle = [{**database_view(key, key not in bundle_missing,
+                               REFERENCE_DATA[key].locate(), chosen.get(key, "")),
+               **step(key)}
+              for key in DATABASE_BUNDLE if key in declared]
+
+    # Every other database the pipeline can read, whether or not this
+    # configuration reads it yet: offered on its own row, so it can be fetched
+    # before the box that asks for it is ticked. "needed" is what lets the row
+    # tell a database holding the run back from one that is merely absent.
+    # Present is the run's answer where the run reads it (a reopened run keeps
+    # the path it ran with), and the machine's where it does not yet.
+    extra = [{**database_view(key, key not in missing if key in needed
+                              else REFERENCE_DATA[key].present(),
+                              paths.get(key) or REFERENCE_DATA[key].locate(),
+                              chosen.get(key, "")),
+              "needed": key in needed, **step(key)}
+             for key in declared if key not in DATABASE_BUNDLE]
 
     return {
         # What freezes the button: nothing in the bundle is left to fetch.
         "installed":   not bundle_missing,
+        # Whether there is a bundle button at all: not for a pipeline that
+        # reads nothing in it.
+        "offers_bundle": bool(bundle),
+        # What the step marker says: this run has everything it reads.
+        # Never before a workflow is chosen: there is nothing yet to be done.
+        "chosen":      experiment.chosen,
+        "done":        experiment.databases_done(),
         "bundle":      bundle,
         "extra":       extra,
         "missing":     missing,
-        # The databases standing between this configuration and a run. Empty
-        # for a pinned run, which is launched as it ran and not held back.
-        "holding":     [] if experiment.pinned
-                       else [REFERENCE_DATA[key].label for key in missing],
         "can_install": any(row["can_install"] for row in bundle),
         "root":        display_path(db_root()),
         # What tells the page to keep asking: a download only exists in this
@@ -358,6 +609,7 @@ def run_view(experiment: model.Experiment, engine: model.Engine,
         # what decides whether the offer is there to make.
         "restart": restart_view(experiment),
         "pipeline_id": experiment.pipeline_id,
+        "chosen": experiment.chosen,
         # Beside the name in the status strip: which release a run would use.
         "revision": revision_label(experiment.revision),
         "n_samples": experiment.n_samples,
@@ -414,13 +666,17 @@ def index_view(experiment: model.Experiment, engine: model.Engine,
                release_year: str) -> dict:
     """Everything index.html renders, and nothing it has to work out itself."""
     pipe = experiment.pipeline
+    engine_tile, container_tile = engine_view(engine), container_view(container)
     return {
         "run": run_view(experiment, engine, container),
-        "engine": engine_view(engine),
+        "engine": engine_tile,
         # Beside it, because the two are one question — whether this machine
         # can run a pipeline at all — and a run stopped by either of them
         # should be explained by the strip rather than by the log.
-        "container": container_view(container),
+        "container": container_tile,
+        # The same two, spelled out as what to do: a tooltip is no use on a
+        # phone, and "not found" is where a fresh install gets stuck.
+        "setup": setup_steps(engine_tile, container_tile),
         # In the first paint as well as on demand: a missing database is the
         # reason a fresh install cannot run anything, and it should be on the
         # page before the user has pressed anything.
@@ -430,6 +686,10 @@ def index_view(experiment: model.Experiment, engine: model.Engine,
         "pipelines": model.selectable_pipelines(),
         "columns": pipe["columns"],
         "path_columns": model.path_columns(pipe),
+        "column_help": column_help(pipe),
+        # The cells left empty that are a mistake on every row, outlined red
+        # as they are typed; the rest are judged by the save.
+        "required_columns": V.required_columns(pipe),
         # The rows themselves; run["n_samples"] is how many of them there are.
         "samples": experiment.samples,
         "workspace": display_path(model.workspace_root()),
@@ -737,3 +997,25 @@ def preview_view(preview: dict) -> dict:
         "size_label": size_label(preview["size"]),
         "when": when(preview["mtime"]),
     }
+
+
+# ── a fresh start ────────────────────────────────────────────────────────────
+
+def fresh_line(step: str, detail=None) -> str:
+    """One step of model.fresh.fresh_start, as the console prints it."""
+    if step == "run":
+        name = "the quick test" if detail.is_test else detail.exp_id
+        return f"[fresh start] stopping {name}\n"
+    if step == "containers":
+        return f"[fresh start] removing {detail} leftover container{'s' * (detail != 1)}\n"
+    if step == "downloads":
+        return "[fresh start] cancelling downloads\n"
+    return f"[fresh start] {step}\n"
+
+
+def fresh_summary(report) -> str:
+    """The last line before the page reloads, and the only one that can warn."""
+    if report.stuck:
+        return ("[fresh start] could not stop " + ", ".join(report.stuck)
+                + " — it may belong to another user; stop it from a terminal\n")
+    return "[fresh start] done — reloading\n"

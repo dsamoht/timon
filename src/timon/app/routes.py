@@ -13,7 +13,7 @@ import re
 from flask import (current_app as app, jsonify, render_template, request,
                    send_file)
 
-from . import model, presenters
+from . import gate, model, presenters
 from .. import __release_year__, __version__
 from .model import params as P
 
@@ -68,6 +68,8 @@ def _form_reply(experiment) -> dict:
         "pipeline_id": experiment.pipeline_id,
         "columns": pipe["columns"],
         "path_columns": model.path_columns(pipe),
+        "column_help": presenters.column_help(pipe),
+        "required_columns": model.validation.required_columns(pipe),
         "params_html": render_template("_params.html",
                                        **presenters.params_view(experiment)),
     }
@@ -80,7 +82,10 @@ def index():
     return render_template("index.html",
                            **presenters.index_view(model.EXPERIMENT, model.engine(),
                                                    model.container(model.EXPERIMENT.profile),
-                                                   __version__, __release_year__))
+                                                   __version__, __release_year__),
+                           # Where a result's bytes are read: behind a key of
+                           # their own rather than the cookie (see gate.py).
+                           raw_base=gate.raw_prefix(app))
 
 
 @app.route("/set_pipeline", methods=["POST"])
@@ -126,6 +131,25 @@ def update_samples():
 
     errors = model.EXPERIMENT.set_samples(rows)
     return _saved(errors)
+
+
+@app.route("/import_sample_sheet", methods=["POST"])
+def import_sample_sheet():
+    """Rows from a sheet the page uploads — chosen, or dropped on the table.
+
+    Read one byte past the limit, so a file too big to be a sheet is
+    refused without being read whole.
+    """
+    upload = request.files.get("sheet")
+    if upload is None:
+        return jsonify({"ok": False, "error": "no file was sent"}), 400
+    data = upload.stream.read(model.samples.MAX_SHEET_BYTES + 1)
+    try:
+        rows, ignored = model.EXPERIMENT.import_sheet(data)
+    except model.BadSheet as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify({"ok": True, "rows": rows, "ignored": ignored,
+                    "columns": model.EXPERIMENT.pipeline["columns"]})
 
 
 @app.route("/refresh_sample_sheet")
@@ -177,6 +201,30 @@ def _databases() -> dict:
     experiment = model.EXPERIMENT
     return {**presenters.databases_view(experiment, _chosen()),
             "can_start": _run_view(experiment)["can_start"]}
+
+
+@app.route("/container/mounts", methods=["POST"])
+def container_mounts():
+    """Whether a container can read the workspace, asked now if it has not been.
+
+    Separate from the page because it can take as long as finding a macOS
+    dialog takes, and a page that waited on it would look broken in exactly
+    the case it is there to explain. The answer re-renders the tile and the
+    notice and says again whether a run can start.
+    """
+    experiment = model.EXPERIMENT
+    container = model.check_mounts(experiment.profile)
+    engine_tile = presenters.engine_view(model.engine())
+    container_tile = presenters.container_view(container)
+    view = presenters.run_view(experiment, model.engine(), container)
+    return jsonify({
+        "ok": True,
+        "container": container_tile,
+        "setup_html": render_template(
+            "_setup.html", setup=presenters.setup_steps(engine_tile, container_tile)),
+        "can_start": view["can_start"],
+        "can_test": view["can_test"],
+    })
 
 
 @app.route("/databases")
@@ -402,8 +450,8 @@ def results_view():
     return jsonify({"ok": True, **presenters.preview_view(preview)})
 
 
-@app.route("/results/raw/<path:rel>")
-def results_raw(rel):
+@app.route("/results/raw/<key>/<path:rel>")
+def results_raw(key, rel):
     """The bytes themselves: what an <img>, an iframe and a download read.
 
     The path is in the URL rather than in a query string so that a report
@@ -413,7 +461,12 @@ def results_raw(rel):
 
     ``download`` is the difference between looking at a figure and saving
     it; everything else about the two is the same request.
+
+    ``key`` is what stands in for the cookie here (gate.py says why), so it
+    is checked before anything else is looked at.
     """
+    if not gate.same(key, gate.raw_key(app)):
+        return jsonify({"ok": False, "error": "not a link to this timon's results"}), 403
     try:
         path = model.results.resolve(_results_root(), rel)
         if path.is_dir():

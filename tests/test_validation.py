@@ -3,6 +3,7 @@
 import pytest
 
 from conftest import write_fastq
+from timon.app.config import PIPELINES
 from timon.app.model import validation
 
 
@@ -224,16 +225,16 @@ def test_a_path_with_a_space_is_refused(roshab, reads):
     assert any("no spaces in the path" in e for e in errors)
 
 
-def test_mag_ont_takes_one_gzipped_file_and_not_a_folder(magont, reads):
+def test_mag_ont_takes_one_file_and_not_a_folder(magont, reads):
     folder = reads("imports/barcode01/a_0.fastq.gz").parent
     errors = validation.validate_samples([magont_row(long_reads=str(folder))], magont)
     assert any("is a folder" in e for e in errors)
 
 
-def test_mag_ont_refuses_plain_fastq(magont, reads):
+def test_mag_ont_takes_plain_fastq(magont, reads):
+    """Gzipped only up to 1.4.0; the schema takes either from 1.5.0."""
     path = reads("imports/a.fastq")
-    errors = validation.validate_samples([magont_row(long_reads=str(path))], magont)
-    assert any("one gzipped FastQ file" in e for e in errors)
+    assert validation.validate_samples([magont_row(long_reads=str(path))], magont) == []
 
 
 def test_a_list_of_files_is_told_to_be_concatenated(magont, reads):
@@ -308,3 +309,159 @@ def test_a_sample_id_may_still_carry_dots_hyphens_and_underscores_after_that(ros
     assert validation.validate_samples(
         [{"sample_id": "lake_A-2.1", "group": "g", "info": "lake", "date": "2026-01-01",
           "reads": str(path)}], roshab) == []
+
+
+# ── across rows: what the pipelines check before their first task ───────────
+#
+# Asked of sheet_errors directly: these are about how rows sit together, and
+# read nothing from disk, so the paths need not exist.
+
+def group_errors(rows, pipe, values=None):
+    return validation.sheet_errors(rows, pipe, values)
+
+
+def test_mag_ont_refuses_one_read_file_for_two_samples_of_a_group(magont):
+    rows = [magont_row(sample_id="a", long_reads="/r/x.fastq.gz"),
+            magont_row(sample_id="b", long_reads="/r/./x.fastq.gz")]
+    [error] = group_errors(rows, magont)
+    assert error.startswith("group 'g' · read file")
+    assert "a, b" in error
+
+
+def test_a_file_claimed_as_long_and_as_short_reads_is_still_one_file(magont):
+    rows = [magont_row(sample_id="a", long_reads="/r/x.fastq.gz"),
+            magont_row(sample_id="b", long_reads="/r/y.fastq.gz",
+                       short_reads_1="/r/x.fastq.gz", short_reads_2="/r/z.fastq.gz")]
+    assert any("read file '/r/x.fastq.gz'" in e for e in group_errors(rows, magont))
+
+
+def test_mag_ont_lets_two_groups_read_the_same_file(magont):
+    """Its own check is per group, and refusing more locks the user out."""
+    rows = [magont_row(sample_id="a", group="g1", long_reads="/r/x.fastq.gz"),
+            magont_row(sample_id="b", group="g2", long_reads="/r/x.fastq.gz")]
+    assert group_errors(rows, magont) == []
+
+
+def test_mapping_everything_against_everything_reads_each_file_once(magont):
+    """Under `all` every sample is mapped against every assembly, so one file
+    under two sample ids is the same coverage counted twice (validateRun)."""
+    rows = [magont_row(sample_id="a", group="g1", long_reads="/r/x.fastq.gz"),
+            magont_row(sample_id="b", group="g2", long_reads="/r/x.fastq.gz")]
+    [error] = group_errors(rows, magont, {"binning_map_mode": "all"})
+    assert error.startswith("sample sheet · read file '/r/x.fastq.gz' is given to more than one sample")
+
+
+def test_a_group_has_one_assembly(magont):
+    rows = [magont_row(sample_id="a", assembly_fasta="/a/1.fa", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", assembly_fasta="/a/2.fa", long_reads="/r/b.fastq.gz")]
+    assert any("more than one 'assembly_fasta'" in e for e in group_errors(rows, magont))
+
+
+def test_a_group_assembly_is_given_on_every_row_of_it(magont):
+    rows = [magont_row(sample_id="a", assembly_fasta="/a/1.fa", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", long_reads="/r/b.fastq.gz")]
+    [error] = group_errors(rows, magont)
+    assert "missing for b" in error
+
+
+def test_a_shared_assembly_is_fine(magont):
+    rows = [magont_row(sample_id="a", assembly_fasta="/a/1.fa", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", assembly_fasta="/a/1.fa", long_reads="/r/b.fastq.gz")]
+    assert group_errors(rows, magont) == []
+
+
+def test_an_assembly_needs_reads_to_bin_it_with(magont):
+    [error] = group_errors([magont_row(assembly_fasta="/a/1.fa")], magont)
+    assert "has 'assembly_fasta' but no" in error
+    assert group_errors([magont_row(assembly_fasta="/a/1.fa", short_reads_1="/r/1.fastq.gz",
+                                    short_reads_2="/r/2.fastq.gz")], magont) == []
+
+
+def test_a_group_is_not_mapped_with_two_read_types(magont):
+    rows = [magont_row(sample_id="a", assembly_fasta="/a/1.fa", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", assembly_fasta="/a/1.fa",
+                       short_reads_1="/r/b1.fastq.gz", short_reads_2="/r/b2.fastq.gz")]
+    [error] = group_errors(rows, magont)
+    assert "mixes long reads only and paired-end reads" in error
+
+
+def test_a_group_with_paired_end_reads_wants_them_from_every_sample_with_long_reads(magont):
+    """From mag-ont 1.5.0 such a group maps its paired-end reads alone, so a
+    sample with long reads and no pair would add no coverage — even beside a
+    sample that has both."""
+    rows = [magont_row(sample_id="a", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", long_reads="/r/b.fastq.gz",
+                       short_reads_1="/r/b1.fastq.gz", short_reads_2="/r/b2.fastq.gz")]
+    [error] = group_errors(rows, magont)
+    assert "long reads only: a; paired-end reads: b" in error
+
+
+def test_a_sample_with_both_read_types_sits_with_paired_end_reads(magont):
+    rows = [magont_row(sample_id="a", short_reads_1="/r/a1.fastq.gz", short_reads_2="/r/a2.fastq.gz"),
+            magont_row(sample_id="b", long_reads="/r/b.fastq.gz",
+                       short_reads_1="/r/b1.fastq.gz", short_reads_2="/r/b2.fastq.gz")]
+    assert group_errors(rows, magont) == []
+
+
+def test_mapping_everything_against_everything_takes_one_read_type_for_the_run(magont):
+    rows = [magont_row(sample_id="a", group="g1", long_reads="/r/a.fastq.gz"),
+            magont_row(sample_id="b", group="g2", long_reads="/r/b.fastq.gz",
+                       short_reads_1="/r/b1.fastq.gz", short_reads_2="/r/b2.fastq.gz")]
+    assert group_errors(rows, magont) == []
+    [error] = group_errors(rows, magont, {"binning_map_mode": "all"})
+    assert error.startswith("sample sheet · mixes ")
+    assert "long reads: g1" in error and "paired-end reads: g2" in error
+    # A run that stops after QC maps nothing, whatever the mode says.
+    assert group_errors(rows, magont, {"binning_map_mode": "all", "only_qc": True}) == []
+
+
+def test_isolate_wf_refuses_one_read_file_for_two_isolates():
+    pipe = PIPELINES["isolate-wf"]
+    rows = [{"sample_id": "a", "long_reads": "/r/x.fastq"},
+            {"sample_id": "b", "long_reads": "/r/x.fastq"}]
+    [error] = group_errors(rows, pipe)
+    assert "read file '/r/x.fastq' is given to more than one sample: a, b" in error
+
+
+def test_the_rules_across_rows_are_part_of_the_save(magont, reads):
+    path = str(reads("imports/a.fastq.gz"))
+    rows = [magont_row(sample_id="a", long_reads=path), magont_row(sample_id="b", long_reads=path)]
+    assert any("read file" in e for e in validation.validate_samples(rows, magont))
+
+
+# ── how nf-schema reads a cell ───────────────────────────────────────────────
+
+@pytest.mark.parametrize("value, read_as", [
+    ("45", "integer"), ("-3", "integer"), ("0", "integer"),
+    ("007", "string"), ("-012", "string"),          # org.json refuses a leading zero
+    ("1.5", "number"), ("1e5", "number"), ("-0", "number"), ("1.", "number"), ("2.5f", "number"),
+    ("TRUE", "boolean"), ("false", "boolean"), ("Null", "null"),
+    ("g45", "string"), ("45a", "string"), ("1.2.3", "string"), (".5", "string"),
+    ("+5", "string"), ("1e", "string"), ("NaN", "string"), ("-Infinity", "string"),
+    ("2026-01-01", "string"), ("/r/45.fastq.gz", "string"),
+])
+def test_a_cell_is_read_as_nf_schema_reads_it(value, read_as):
+    assert validation.cell_type(value) == read_as
+
+
+def test_mag_ont_refuses_a_group_that_is_a_number(magont, reads):
+    """What a run of it said, once nextflow had already pulled the pipeline."""
+    path = str(reads("imports/a.fastq.gz"))
+    errors = validation.validate_samples([magont_row(group="45", long_reads=path)], magont)
+    assert errors == ["row 1 · 'group': '45' is read by the pipeline as a number, and this "
+                      "column takes text — expected a name with no spaces that is not a "
+                      "number, true, false or null"]
+    assert validation.validate_samples([magont_row(group="g45", long_reads=path)], magont) == []
+
+
+def test_isolate_wf_refuses_a_sample_id_that_is_true():
+    rule = PIPELINES["isolate-wf"]["column_rules"]["sample_id"]
+    assert "true or false" in validation._cell_errors("true", rule)[0]
+
+
+def test_roshab_takes_a_whole_number_where_its_schema_does(roshab, reads):
+    path = str(reads("imports/a.fastq.gz"))
+    assert validation.validate_samples(
+        [roshab_row(sample_id="45", group="2", reads=path)], roshab) == []
+    errors = validation.validate_samples([roshab_row(group="2.5", reads=path)], roshab)
+    assert any("read by the pipeline as a number" in e for e in errors)
