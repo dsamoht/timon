@@ -28,9 +28,13 @@ timon to find.
 from __future__ import annotations
 
 import hashlib
+import os
+import shlex
 import shutil
+import subprocess
 import tarfile
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +56,19 @@ FAILED      = "failed"
 CANCELLED   = "cancelled"
 
 LIVE_STATES = (DOWNLOADING, UNPACKING)
+
+# A database built by its own tool in a container (``image`` in DB_SOURCES)
+# is built into a folder of this name inside the staging directory, which is
+# the only thing bound into the container. Named so fresh.py can find the
+# container by name if timon is gone before it is.
+BUILD_PREFIX = "timon-db-"
+BUILD_MOUNT  = "/timon-db"
+# How often a build's staging folder is measured for the page's byte count,
+# and how often a cancel is looked for.
+BUILD_POLL = 2.0
+# The engines a build can be run with, as nextflow profiles: what runs
+# containers locally and takes a docker image.
+BUILD_ENGINES = ("docker", "singularity", "apptainer")
 
 
 class DownloadError(Exception):
@@ -81,6 +98,10 @@ class Source:
     description: str
     note: str             # what sets this build apart from its siblings
     md5: str | None = None  # None where the publisher gives nothing to check
+    # A database nobody publishes as a file is built instead: ``command``
+    # run in ``image``, with "{out}" standing for the folder to build into.
+    image: str = ""
+    command: tuple[str, ...] = ()
 
     def destination(self) -> Path:
         """Where it lands. Resolved on each ask, as TIMON_DB_DIR is."""
@@ -111,7 +132,8 @@ def variants(db: str) -> list[Source]:
 
 def _source(db: str, entry: dict) -> Source:
     return Source(db=db, variant=entry.get("id", ""), label=entry["label"],
-                  size=entry.get("size", ""), url=entry["url"],
+                  size=entry.get("size", ""), url=entry.get("url", ""),
+                  image=entry.get("image", ""), command=tuple(entry.get("command", ())),
                   archive=bool(entry.get("archive")),
                   install_as=entry["install_as"],
                   description=entry.get("description", ""),
@@ -162,10 +184,34 @@ def refusal(db: str, variant: str | None = None) -> str:
     if not reference.installed_here():
         # A download goes to db_root(), and timon is looking elsewhere: it
         # would arrive and still be reported missing.
-        return (f"{reference.env} points at {reference.locate()}, which is not "
-                f"there — fix it or unset it to let timon install one")
+        return f"{reference.env} points at {reference.locate()}, which is not there"
     if src.destination().exists():
         return f"{src.label} is already there"
+    if src.image:
+        return _build_refusal(src)
+    return ""
+
+
+def _engine():
+    """The container engine runs use, which is the one a build uses too.
+
+    Asked through the package, as every caller asks it, so the suite's
+    stand-in engine (conftest.installed_engines) is the one asked here too.
+    """
+    from .. import model
+    return model.container()
+
+
+def _build_refusal(src: Source) -> str:
+    """Why a database built in a container cannot be built right now."""
+    engine = _engine()
+    if engine.profile not in BUILD_ENGINES:
+        return (f"the {src.label} are built in a container, and timon runs "
+                f"with {engine.profile!r}, which has none")
+    if not engine.found:
+        return f"{engine.binary} is not installed, and the {src.label} are built with it"
+    if engine.daemon is False:
+        return f"{engine.binary} is not running, and the {src.label} are built with it"
     return ""
 
 
@@ -235,12 +281,16 @@ class Download:
         staging = dest.with_name("." + dest.name + ".unpack")
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            self._fetch(part)
+            if self.source.image:
+                self._build(dest, staging)
+            else:
+                self._fetch(part)
             if self._cancel.is_set():
                 self._clean(part, staging)
                 self.state = CANCELLED
                 return
-            self._install(part, dest, staging)
+            if not self.source.image:
+                self._install(part, dest, staging)
         except Exception as exc:                       # noqa: BLE001
             # Anything at all: a name that does not resolve, a 404, a full
             # disk, a tarball that is not one. None of them is timon's fault
@@ -285,6 +335,75 @@ class Download:
         if digest is not None and digest.hexdigest() != self.source.md5:
             raise Damaged(f"its MD5 is {digest.hexdigest()}, and the publisher's "
                           f"is {self.source.md5} — it was not installed")
+
+    def _build_command(self, staging: Path, name: str) -> list[str]:
+        """The engine's command line that builds the database into ``staging``.
+
+        Only the staging folder is bound in. HOME is pointed inside the
+        container, since a tool that writes a cache there would otherwise
+        fail on an image that does not run as root. Under docker the build
+        runs as the user, so what lands under db_root() is theirs to delete.
+        """
+        out = f"{BUILD_MOUNT}/out"
+        script = "export HOME=/tmp MPLCONFIGDIR=/tmp/.mplconfig; mkdir -p {out}; {cmd}".format(
+            out=shlex.quote(out),
+            cmd=" ".join(shlex.quote(part.replace("{out}", out))
+                         for part in self.source.command))
+        engine = _engine()
+        if engine.profile == "docker":
+            return [engine.path, "run", "--rm", "--name", name,
+                    "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-v", f"{staging}:{BUILD_MOUNT}",
+                    self.source.image, "sh", "-c", script]
+        return [engine.path, "exec", "--cleanenv", "-B", f"{staging}:{BUILD_MOUNT}",
+                f"docker://{self.source.image}", "sh", "-c", script]
+
+    def _build(self, dest: Path, staging: Path) -> None:
+        """Run the database's own installer in its image, then move what it
+        built into place in one rename, as a downloaded archive is.
+
+        The byte count is the staging folder measured as it fills, which is
+        the most the page can be told: the tool says nothing it could parse.
+        What the engine and the tool printed goes to a log beside it, and its
+        last line is the error if the build fails.
+        """
+        if staging.exists():
+            shutil.rmtree(staging)
+        staging.mkdir(parents=True)
+        log = staging / ".build.log"
+        name = f"{BUILD_PREFIX}{self.source.db}-{os.getpid()}"
+        with open(log, "wb") as handle:
+            proc = subprocess.Popen(self._build_command(staging, name), stdin=subprocess.DEVNULL,
+                                    stdout=handle, stderr=subprocess.STDOUT)
+            while proc.poll() is None:
+                if self._cancel.is_set():
+                    self._stop_build(proc, name)
+                    return
+                self.done = _size_of(staging / "out")
+                time.sleep(BUILD_POLL)
+        if proc.returncode != 0:
+            said = [line for line in log.read_text(errors="replace").splitlines() if line.strip()]
+            raise DownloadError(f"the build exited with {proc.returncode}"
+                                + (f": {said[-1].strip()}" if said else ""))
+        built = staging / "out"
+        if not built.is_dir() or not any(built.iterdir()):
+            raise DownloadError("the build finished without writing anything")
+        self.done = _size_of(built)
+        built.replace(dest)
+        shutil.rmtree(staging, ignore_errors=True)
+
+    def _stop_build(self, proc: subprocess.Popen, name: str) -> None:
+        """Take the container down with the client: killing docker's client
+        alone leaves the container running."""
+        if _engine().profile == "docker":
+            subprocess.run([_engine().path, "rm", "-f", name], capture_output=True,
+                           timeout=60, check=False)
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _install(self, part: Path, dest: Path, staging: Path) -> None:
         """Put what arrived where timon looks, in one move.
@@ -347,6 +466,18 @@ class Download:
                     path.unlink()
             except OSError:
                 pass
+
+
+def _size_of(folder: Path) -> int:
+    """Bytes under a folder that is being written to as it is walked."""
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
 
 
 # What is being fetched right now, by database. Not a record of what has been

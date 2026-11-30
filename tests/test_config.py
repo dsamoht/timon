@@ -98,7 +98,40 @@ def test_paired_columns_are_columns(pipe):
         assert len(group) > 1 and set(group) <= set(pipe["columns"])
 
 
-RULE_KEYS = {"pattern", "accepts", "path", "name", "nonempty"}
+SHEET_RULE_KEYS = {
+    "unique":   {"columns"},
+    "same":     {"column"},
+    "needs":    {"column", "any_of"},
+    "one_kind": {"kinds"},
+}
+SHEET_RULE_OPTIONAL = {"rule", "within", "when", "why", "what", "files", "per"}
+
+
+def test_a_sheet_rule_is_one_timon_can_carry_out(pipe):
+    """A misspelt key would be a check that silently never runs."""
+    columns = set(pipe["columns"])
+    params = {p["id"] for p in pipe.get("params", [])}
+    for rule in pipe.get("sheet_rules") or []:
+        assert rule["rule"] in SHEET_RULE_KEYS, rule
+        needed = SHEET_RULE_KEYS[rule["rule"]]
+        assert needed <= set(rule) <= needed | SHEET_RULE_OPTIONAL, rule
+        named = set(rule.get("columns", [])) | set(rule.get("any_of", []))
+        named |= {rule[k] for k in ("column", "within", "per") if k in rule}
+        named |= set(re.findall(r"\{(\w+)\}", rule.get("name", "")))
+        for kind in rule.get("kinds", []):
+            assert set(kind) <= {"name", "filled", "empty"}, kind
+            named |= set(kind.get("filled", [])) | set(kind.get("empty", []))
+        assert named <= columns, (rule, named - columns)
+        assert set(rule.get("when") or {}) <= params, rule
+
+
+RULE_KEYS = {"pattern", "accepts", "path", "name", "nonempty", "type"}
+JSON_TYPES = {"string", "integer", "number", "boolean", "null"}
+
+
+def test_a_column_type_is_a_json_type(pipe):
+    for col, rule in (pipe.get("column_rules") or {}).items():
+        assert set(rule.get("type", [])) <= JSON_TYPES, col
 
 
 def test_a_column_rule_is_for_a_column_and_knows_its_keys(pipe):
@@ -151,6 +184,21 @@ def test_a_database_excused_by_a_flag_is_excused_by_a_real_one(pipe):
     for key, flags in (pipe.get("db_optional_when") or {}).items():
         assert key in pipe.get("reference_data", [])
         assert set(flags) <= declared
+
+
+def test_a_database_asked_for_by_a_flag_is_asked_for_by_a_real_one(pipe):
+    declared = {p["id"] for p in pipe["params"]}
+    for key, condition in (pipe.get("db_active_when") or {}).items():
+        assert key in pipe.get("reference_data", [])
+        assert set(condition) <= declared
+        for pid, wanted in condition.items():
+            assert isinstance(wanted, list) and wanted, pid
+
+
+def test_every_database_says_which_step_reads_it(pipe):
+    """The card names the step a database is for, so none may go unnamed —
+    and none may be named that the pipeline does not read."""
+    assert set(pipe.get("db_steps") or {}) == set(pipe.get("reference_data", []))
 
 
 # ── the parameters ───────────────────────────────────────────────────────────
@@ -308,13 +356,16 @@ def test_the_whole_bundle_can_be_fetched():
 
 def test_a_source_declares_what_fetching_it_needs(declared_source):
     _, source = declared_source
-    for key in ("label", "size", "url", "install_as"):
+    for key in ("label", "size", "install_as"):
         assert getattr(source, key), key
+    # Fetched or built, and never both: one would be silently ignored.
+    assert bool(source.url) != bool(source.image)
 
 
 def test_a_source_is_fetched_over_https(declared_source):
     _, source = declared_source
-    assert source.url.startswith("https://")
+    if source.url:
+        assert source.url.startswith("https://")
 
 
 def test_an_archive_is_declared_as_one(declared_source):
@@ -322,6 +373,18 @@ def test_an_archive_is_declared_as_one(declared_source):
     does not say so would be installed as a file no pipeline can read."""
     _, source = declared_source
     assert source.url.endswith(".tar.gz") == source.archive
+
+
+def test_a_built_database_is_built_by_a_pinned_image_into_its_folder(declared_source):
+    """The same reproducibility as a pinned pipeline: an image tag that moves
+    would build a database the pipeline's own antiSMASH may not read. And a
+    command with nowhere to put its output builds nothing timon can move."""
+    _, source = declared_source
+    if not source.image:
+        return
+    name, _, tag = source.image.rpartition(":")
+    assert name and tag and tag != "latest", source.image
+    assert any("{out}" in part for part in source.command), source.command
 
 
 def test_every_build_says_what_its_checksum_is():

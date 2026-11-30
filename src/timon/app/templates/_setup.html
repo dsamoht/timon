@@ -1,0 +1,22 @@
+{# What the two engine tiles mean in steps. Rendered with the page, and again
+   when the container's folder access comes back from /container/mounts. #}
+{% if setup %}
+<section class="setup-note" aria-label="Before a run can start">
+    {% for item in setup %}
+    <div class="setup-item">
+        <div class="setup-head">
+            <span class="restart-mark" aria-hidden="true">⚠</span>{{ item.label }}
+        </div>
+        <ol class="setup-steps">
+            {% for step in item.fix %}
+            <li>
+                {% if step.href %}<a href="{{ step.href }}" target="_blank"
+                   rel="noopener noreferrer">{{ step.text }}</a>{% else %}{{ step.text }}{% endif %}
+                {% if step.code %}<code class="setup-code">{{ step.code }}</code>{% endif %}
+            </li>
+            {% endfor %}
+        </ol>
+    </div>
+    {% endfor %}
+</section>
+{% endif %}

@@ -54,6 +54,16 @@ def test_a_database_drops_out_with_the_step_that_reads_it():
     assert "gtdbtk_db" in P.inactive_ids(pipe, {"skip_qc": True})
 
 
+def test_a_database_read_only_by_a_step_the_run_asks_for_drops_without_it():
+    """isolate-wf's GTDB-Tk is an opt-in step, so the database is read only
+    once it is ticked — and a default run must not wait for ~100 GB."""
+    pipe = {**PIPE, "reference_data": ["gtdbtk_db"],
+            "params": PIPE["params"] + [{"id": "classify", "type": "bool", "default": False}],
+            "db_active_when": {"gtdbtk_db": {"classify": [True]}}}
+    assert "gtdbtk_db" in P.inactive_ids(pipe, {})
+    assert "gtdbtk_db" not in P.inactive_ids(pipe, {"classify": True})
+
+
 # ── which parameters a run uses ──────────────────────────────────────────────
 
 def test_nothing_drops_out_of_a_default_run():

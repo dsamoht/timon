@@ -1,7 +1,3 @@
-# One file, no checkout needed: download it and
-#     conda env create -f environment.yaml
-# timon itself comes from PyPI until it is on bioconda; nextflow comes from
-# bioconda and brings the Java it runs on.
 name: timon
 channels:
   - conda-forge

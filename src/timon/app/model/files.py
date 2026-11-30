@@ -3,10 +3,10 @@
 timon works like a notebook: the directory it was started in is the
 workspace, and the file browser opens there. Reads rarely stay put, though —
 a sequencing run lands on an external drive, or in a shared folder two
-levels above the analysis — so leaving the workspace has to be possible.
-It is also the one action here that widens what the page can see, so it is
-asked for explicitly and granted for the life of this process only: quitting
-timon takes the grant with it.
+levels above the analysis — so the browser reaches the whole disk from the
+start, the way a file dialog does. What the page can see is still a rule kept
+here: "lock to workspace" narrows it to the launch folder for the life of this
+process, and a locked browser has to be granted the rest again.
 
 The rule lives here rather than in the page. The browser talks to the
 server, and a hand-written request has to meet the same wall the "up" button
@@ -55,12 +55,16 @@ class PermissionRequired(Exception):
 class Access:
     """Whether browsing outside the workspace is allowed, for this process.
 
-    Deliberately not persisted: a grant is about the session in front of the
-    user, and a stored one would silently outlive the reason it was given.
+    Granted from the start: reads live on external drives and shared folders
+    as often as under the workspace, and a browser that has to be talked into
+    leaving it is a file dialog that cannot open the obvious places. The
+    launch token is what keeps other pages out (gate.py), not this. Locking
+    is the user's to choose, and deliberately not persisted: it is about the
+    session in front of them, and a stored one would outlive the reason.
     """
 
-    def __init__(self):
-        self._outside = False
+    def __init__(self, outside: bool = True):
+        self._outside = outside
 
     def granted(self) -> bool:
         return self._outside
@@ -109,6 +113,28 @@ def resolve(raw: str | None) -> Path:
     if not _inside(path) and not ACCESS.granted():
         raise PermissionRequired(path)
     return path
+
+
+# Where a picked file most often is, offered as shortcuts above the listing.
+# Mount points are looked for rather than assumed: /Volumes is macOS's, /media
+# and /mnt are where Linux puts a drive. Only those that exist are offered.
+_MOUNTS = ("/Volumes", "/media", "/mnt")
+
+
+def places() -> list[dict]:
+    """The workspace, home, every mount folder there is, and the disk's root.
+
+    Offered only while browsing outside the workspace is allowed, since each
+    but the first is outside it.
+    """
+    out = [{"name": "workspace", "path": str(_ROOT)}]
+    if not ACCESS.granted():
+        return out
+    home = Path.home()
+    out.append({"name": "home", "path": str(home)})
+    out += [{"name": mount, "path": mount} for mount in _MOUNTS if os.path.isdir(mount)]
+    out.append({"name": _ROOT.anchor, "path": _ROOT.anchor})
+    return out
 
 
 def _crumbs(path: Path) -> list[dict]:
@@ -185,4 +211,5 @@ def listing(raw: str | None = None) -> dict:
         "at_root":    path == _ROOT,
         "outside_ok": ACCESS.granted(),
         "root":       str(_ROOT),
+        "places":     places(),
     }

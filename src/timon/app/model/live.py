@@ -330,14 +330,15 @@ def wait_gone(entry: Live, timeout: float, poll: float = 0.5) -> bool:
     return not alive(entry)
 
 
-def stop(entry: Live) -> bool:
+def stop(entry: Live, signals=STOP_SIGNALS) -> bool:
     """Stop a run, escalating only as far as it makes timon go.
 
     Blocking, and for as long as a minute in the worst case: it is waiting
     for nextflow to take its tasks down, which is the part worth waiting
-    for. Callers run it off the request.
+    for. Callers run it off the request. ``signals`` is shortened by a fresh
+    start, which sweeps the containers up itself afterwards.
     """
-    for sig, grace in STOP_SIGNALS:
+    for sig, grace in signals:
         if not alive(entry):
             return True
         _signal(entry.pid, sig)
@@ -348,10 +349,18 @@ def stop(entry: Live) -> bool:
 
 # ── reading the log ──────────────────────────────────────────────────────────
 
-def banner(command: list[str]) -> bytes:
-    """What is written into the log before a run, so attempts can be told apart."""
+def banner(command: list[str], cols: int = 80) -> bytes:
+    """What is written into the log before a run, so attempts can be told apart.
+
+    It ends in the xterm sequence that resizes a terminal's text area
+    (CSI 8 ; rows ; cols t), naming the width nextflow was told to draw for
+    (nextflow.log_width). The log is what every console reads — this timon's,
+    another's, one reopened a week later — so the width travels with the
+    attempt it belongs to rather than with whichever page is watching. A
+    terminal would act on it; anything else ignores it.
+    """
     when = time.strftime("%Y-%m-%d %H:%M:%S")
-    return f"\n── {when} ── {' '.join(command)}\n".encode()
+    return f"\n── {when} ── {' '.join(command)}\n\x1b[8;;{cols}t".encode()
 
 
 class Tail:

@@ -148,3 +148,40 @@ def test_every_path_the_scan_reports_can_be_opened(tmp_path):
     make(tmp_path, "lake_A.fastq.gz", "barcode01/x_0.fastq.gz", "barcode01/x_1.fastq.gz")
     for value in detect_samples_files(str(tmp_path)).values():
         assert os.path.exists(value)
+
+
+# ── importing a sheet someone already has ────────────────────────────────────
+
+from timon.app.model.samples import BadSheet, MAX_SHEET_BYTES, read_sheet  # noqa: E402
+
+COLUMNS = ["sample_id", "long_reads", "short_reads_1", "short_reads_2"]
+
+
+def test_a_sheet_is_read_by_its_headers_in_whatever_order_they_come():
+    rows, ignored = read_sheet(b"Long_Reads,sample_id\n/r/a.fq,a\n/r/b.fq,b\n", COLUMNS)
+    assert rows == [
+        {"sample_id": "a", "long_reads": "/r/a.fq", "short_reads_1": "", "short_reads_2": ""},
+        {"sample_id": "b", "long_reads": "/r/b.fq", "short_reads_1": "", "short_reads_2": ""}]
+    assert ignored == []
+
+
+def test_a_tab_separated_sheet_and_a_byte_order_mark_are_read_too():
+    rows, _ = read_sheet("﻿sample_id\tlong_reads\na\t/r/a.fq\n".encode(), COLUMNS)
+    assert rows[0]["sample_id"] == "a" and rows[0]["long_reads"] == "/r/a.fq"
+
+
+def test_a_column_the_pipeline_does_not_read_is_reported_not_refused():
+    rows, ignored = read_sheet(b"sample_id,long_reads,barcode\na,/r/a.fq,07\n\n", COLUMNS)
+    assert len(rows) == 1 and ignored == ["barcode"]
+
+
+@pytest.mark.parametrize("data, says", [
+    (b"", "empty"),
+    (b"name,reads\nx,y\n", "none of its columns"),
+    (b"sample_id,long_reads\n", "no samples"),
+    (b"\xff\xfe\x00binary", "not a text sample sheet"),
+    (b"x" * (MAX_SHEET_BYTES + 1), "too large"),
+])
+def test_what_cannot_be_a_sheet_is_refused_with_a_reason(data, says):
+    with pytest.raises(BadSheet, match=says):
+        read_sheet(data, COLUMNS)

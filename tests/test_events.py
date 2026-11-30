@@ -300,3 +300,17 @@ def test_running_again_straight_away_is_still_watched_to_the_end(console, worksp
     start(page)
     text, _ = collect(page, 9.0)
     assert "after the pause" in text
+
+
+def test_a_fresh_start_stops_the_run_and_reloads_every_page(console, monkeypatch):
+    """Both pages are told, since both are showing a state that is gone."""
+    monkeypatch.setattr(model.fresh, "_docker", lambda *args: None)
+    open_page, experiment = console
+    page, other = open_page(), open_page()
+    page.emit("run_workflow")
+    wait_for(page, "run_state")
+    page.emit("fresh_start")
+    assert wait_for(page, "fresh_done", timeout=40) == {"ok": True}
+    assert wait_for(other, "fresh_done", timeout=5) == {"ok": True}
+    assert experiment.in_flight() == []
+    assert experiment.exp_id == ""

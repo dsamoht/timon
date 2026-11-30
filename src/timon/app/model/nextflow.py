@@ -10,8 +10,11 @@ to it.
 from __future__ import annotations
 
 import os
+import re
+import secrets
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -30,6 +33,8 @@ REFERENCE_FLAGS = {
     "kraken_db":  "--kraken_db",
     "gtdbtk_db":  "--gtdbtk_db",
     "genomes_db": "--genomes_db",
+    "genomad_db": "--genomad_db",
+    "antismash_db": "--antismash_db",
 }
 
 
@@ -63,7 +68,27 @@ def nextflow_bin() -> str:
     return os.getenv("TIMON_NEXTFLOW", "nextflow")
 
 
-def run_environment(base: Optional[dict] = None) -> dict:
+# The width nextflow draws its live table for. Its output is a file, so
+# there is no terminal to ask, and below 25.10.2 it takes 80 whatever it is
+# told; from then on it reads TERMINAL_WIDTH. Wider than 80 because a task
+# line — the hash, the process name with its whole workflow path, the tag,
+# the progress — is longer than 80 more often than not, and nextflow cuts
+# what does not fit. The console wraps at the same column (it is told in the
+# banner, live.banner), so the two never disagree about where a row ends.
+LOG_COLS = 120
+PLAIN_COLS = 80
+LOG_COLS_SINCE = (25, 10, 2)
+
+
+def log_width(version: str) -> int:
+    """How wide a nextflow of this version will draw its table for timon."""
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    if found and tuple(int(n) for n in found.groups()) >= LOG_COLS_SINCE:
+        return LOG_COLS
+    return PLAIN_COLS
+
+
+def run_environment(base: Optional[dict] = None, cols: int = PLAIN_COLS) -> dict:
     """The environment nextflow is launched with.
 
     Its output is a file, not a terminal, and the console library nextflow
@@ -72,12 +97,25 @@ def run_environment(base: Optional[dict] = None) -> dict:
     log once per redraw, a block under a block. Passthrough keeps the
     sequences, and the console is what obeys them. Added to NXF_OPTS rather
     than replacing it: a site sets its JVM heap there.
+
+    Agent mode is switched off by name. Nextflow turns it on by itself when
+    it finds an AI coding agent's variable in the environment (CLAUDECODE,
+    AGENT) and then writes one bare line per task, without colour and
+    without its table — for a program reading the output, which here is a
+    person. A timon started from such a tool would otherwise hand every run
+    that console.
+
+    TERMINAL_WIDTH is set whatever the version: one that ignores it draws
+    80 columns anyway, and one that reads it must not take COLUMNS from the
+    shell timon was started in instead of the width the console was told.
     """
     env = dict(os.environ if base is None else base)
     flag = "-Djansi.passthrough=true"
     opts = env.get("NXF_OPTS", "")
     if flag not in opts.split():
         env["NXF_OPTS"] = f"{opts} {flag}".strip()
+    env["NXF_AGENT_MODE"] = "false"
+    env["TERMINAL_WIDTH"] = str(cols)
     return env
 
 
@@ -169,21 +207,33 @@ class Container:
     path: str = ""           # where it was found; "" when it was not
     version: str = ""        # what `<binary> --version` said
     daemon: Optional[bool] = None   # did it answer; None when it has no daemon
+    # Whether a container can read the output folder (`check_mounts`): None
+    # while nobody has asked, or for an engine with nothing to ask.
+    mounts: Optional["Mounts"] = None
+    folder: str = ""         # the folder that was, or would be, tried
 
     @property
     def found(self) -> bool:
         return bool(self.path)
 
     @property
+    def mounts_unchecked(self) -> bool:
+        """An engine whose folder access is worth asking about and is not known yet."""
+        return self.profile in MOUNT_PROBES and self.daemon is True and self.mounts is None
+
+    @property
     def ready(self) -> bool:
         """Whether a run launched under this profile would have an engine.
 
         True for a profile timon cannot look for: an unchecked engine is an
-        unknown, and an unknown must not hold the run button down.
+        unknown, and an unknown must not hold the run button down. Folder
+        access is the same: refused only once a container has been seen not
+        to read the folder, never while it is still being asked.
         """
         if not self.binary:
             return True
-        return self.found and self.daemon is not False
+        return (self.found and self.daemon is not False
+                and self.mounts in (None, Mounts.OK))
 
 
 @lru_cache(maxsize=8)
@@ -228,6 +278,147 @@ def _daemon_answers_now(exe: str, probe: tuple[str, ...]) -> bool:
     return answered
 
 
+# ── whether a container can read the workspace ──────────────────────────────
+#
+# A daemon that answers is not yet one a run works against. Every task is a
+# container with the work folder bound into it, and the binding can fail in
+# three ways that nextflow reports badly or not at all:
+#
+# - macOS guards Documents, Desktop, Downloads and external volumes per app,
+#   and the first time Docker reaches into one it *asks*. Until someone
+#   answers a dialog that may be behind every other window, the file access
+#   simply blocks, so the first task never starts and nothing says why.
+# - Refused once, the container sees an empty folder and the task dies with
+#   a "file not found" pointing nowhere useful.
+# - Docker Desktop only binds paths under its file-sharing list, and refuses
+#   the rest with "mounts denied".
+#
+# So timon does what a task would, once, with a container small enough to
+# cost nothing: binds the output folder (where the work folder is) and reads
+# back a file it has just written there. Asked of docker only — singularity
+# and apptainer run as the user, and conda binds nothing.
+
+class Mounts(str, Enum):
+    OK = "ok"
+    WAITING = "waiting"          # the read never came back: a permission dialog
+    DENIED = "denied"            # the container saw the folder without the file
+    NOT_SHARED = "not_shared"    # the engine refused to bind the path at all
+
+
+# Pinned like the pipelines are: a tag that moves would make the check
+# something other than what was tested. A couple of megabytes, pulled once.
+MOUNT_IMAGE = "busybox:1.37"
+MOUNT_PROBES = {"docker"}
+
+# Long enough for someone to notice the dialog and press Allow, which ends the
+# wait with the read succeeding; not so long that a page sits on "checking".
+MOUNT_TIMEOUT = 45
+PULL_TIMEOUT = 180
+
+# A folder that could be read stays readable for as long as anyone is likely
+# to keep a page open; a refusal is asked again on the next reload, because
+# fixing it is exactly what a reload follows.
+MOUNT_TTL = 600.0
+
+_mount_answers: dict[tuple[str, str], tuple[float, Mounts]] = {}
+_mount_lock = threading.Lock()
+
+
+def mount_folder() -> str:
+    """The folder a task's container has to read: the output folder, real path.
+
+    Real rather than absolute because that is the path the engine is handed —
+    on macOS /tmp is /private/tmp, and Docker Desktop shares one by name.
+    """
+    return os.path.realpath(os.path.expanduser(Config.OUTPUT_FOLDER))
+
+
+def mount_answer(exe: str, folder: str) -> Optional[Mounts]:
+    """What the last check said, without asking again. Never blocks."""
+    cached = _mount_answers.get((exe, folder))
+    if cached is None:
+        return None
+    at, answer = cached
+    if answer is Mounts.OK and time.monotonic() - at > MOUNT_TTL:
+        return None
+    return answer
+
+
+def _image_present(exe: str) -> bool:
+    try:
+        if subprocess.run([exe, "image", "inspect", MOUNT_IMAGE], capture_output=True,
+                          timeout=20).returncode == 0:
+            return True
+        return subprocess.run([exe, "pull", "--quiet", MOUNT_IMAGE], capture_output=True,
+                              timeout=PULL_TIMEOUT).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _probe_mount(exe: str, folder: str, timeout: float) -> Optional[Mounts]:
+    """Bind ``folder`` into a container and read back a file written there.
+
+    None when the question could not be put — no image and no network to
+    fetch one, or the engine failing for a reason of its own — because that
+    says nothing about the folder, and an unknown must not refuse a run.
+    """
+    if not _image_present(exe):
+        return None
+    os.makedirs(folder, exist_ok=True)
+    token = secrets.token_hex(8)
+    probe = os.path.join(folder, f".timon-mount-check-{token}")
+    name = f"timon-mount-check-{token}"
+    try:
+        with open(probe, "w") as handle:
+            handle.write(token)
+        command = [exe, "run", "--rm", "--name", name, "--network", "none",
+                   "-v", f"{folder}:{folder}:ro", MOUNT_IMAGE, "cat", probe]
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True,
+                                  timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # The client is gone; the container may still be blocked on the
+            # read, and is taken down rather than left for the user to find.
+            subprocess.Popen([exe, "rm", "-f", name], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            return Mounts.WAITING
+        if proc.returncode == 0 and proc.stdout.strip() == token:
+            return Mounts.OK
+        said = (proc.stderr or "").lower()
+        if "mounts denied" in said or "not shared from the host" in said:
+            return Mounts.NOT_SHARED
+        # 125-127 are docker's own: the container never ran the read.
+        if proc.returncode in (125, 126, 127):
+            return None
+        return Mounts.DENIED
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        try:
+            os.remove(probe)
+        except OSError:
+            pass
+
+
+def check_mounts(profile: str = "", timeout: float = MOUNT_TIMEOUT) -> Container:
+    """Ask, if it has not been answered, and return the engine with the answer.
+
+    Blocks for as long as the check takes — up to ``timeout`` when macOS is
+    holding the read for a dialog. Two callers at once share one check: the
+    second waits on the first and reads its answer.
+    """
+    found = container(profile)
+    if not found.mounts_unchecked:
+        return found
+    with _mount_lock:
+        answer = mount_answer(found.path, found.folder)
+        if answer is None:
+            answer = _probe_mount(found.path, found.folder, timeout)
+            if answer is not None:
+                _mount_answers[(found.path, found.folder)] = (time.monotonic(), answer)
+    return container(profile)
+
+
 def container(profile: str = "") -> Container:
     """Whether the engine a run would be containerised by is there.
 
@@ -241,13 +432,17 @@ def container(profile: str = "") -> Container:
     exe = shutil.which(binary)
     if not exe:
         return Container(profile=name, binary=binary)
+    daemon = (_daemon_answers_now(exe, DAEMON_PROBES[name])
+              if name in DAEMON_PROBES else None)
+    folder = mount_folder() if name in MOUNT_PROBES else ""
     return Container(
         profile=name,
         binary=binary,
         path=exe,
         version=_container_version(exe),
-        daemon=(_daemon_answers_now(exe, DAEMON_PROBES[name])
-                if name in DAEMON_PROBES else None),
+        daemon=daemon,
+        mounts=mount_answer(exe, folder) if folder and daemon else None,
+        folder=folder,
     )
 
 
@@ -535,7 +730,7 @@ RECORDED_AS = {
 }
 
 
-def stop(entry: live.Live) -> bool:
+def stop(entry: live.Live, signals=live.STOP_SIGNALS) -> bool:
     """Stop a run — any run on this machine, not only this timon's.
 
     The record is closed off here rather than left to be worked out
@@ -543,7 +738,7 @@ def stop(entry: live.Live) -> bool:
     only that the run did not finish, and a run somebody stopped on purpose
     would come back as a failure.
     """
-    stopped = live.stop(entry)
+    stopped = live.stop(entry, signals)
     if not stopped:
         return False
     live.forget(entry)
@@ -649,6 +844,7 @@ class WorkflowRun:
         os.makedirs(out_dir, exist_ok=True)
         log = live.log_path(out_dir)
         self._cancelled = False
+        cols = log_width(engine().version)
 
         # Output goes to a file, appended to so that the attempts on a folder
         # stay readable in order, and the file is what the console reads.
@@ -659,14 +855,14 @@ class WorkflowRun:
         with open(log, "ab") as handle:
             handle.seek(0, os.SEEK_END)
             log_start = handle.tell()
-            handle.write(live.banner(command))
+            handle.write(live.banner(command, cols))
             handle.flush()
             self._process = subprocess.Popen(
                 command,
                 stdout=handle,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                env=run_environment(),
+                env=run_environment(cols=cols),
                 # A session of its own, which is what makes the run outlive
                 # timon: a Ctrl-C in the terminal goes to timon's process
                 # group and no longer reaches nextflow. It also gives the run
@@ -712,7 +908,7 @@ class WorkflowRun:
                              nfstate.session_id(record.launch_dir, record.out_dir))
         return outcome, rc
 
-    def cancel(self) -> None:
+    def cancel(self, signals=live.STOP_SIGNALS) -> None:
         """Stop this timon's run, and give nextflow the chance to tidy up.
 
         Blocking, and for as long as a minute: it is waiting for nextflow to
@@ -723,7 +919,7 @@ class WorkflowRun:
         if entry is None:
             return
         self._cancelled = True
-        stop(entry)
+        stop(entry, signals)
 
 
 RUN = WorkflowRun()

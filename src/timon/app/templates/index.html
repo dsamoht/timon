@@ -8,7 +8,7 @@
 
 </head>
 <body>
-<div class="shell">
+<div class="shell {{ 'no-pipeline' if not run.chosen }}">
 
     <!-- ── TOPBAR ──────────────────────────────────────────────── -->
     <header class="topbar">
@@ -82,6 +82,21 @@
             </a>
         </nav>
 
+        <!-- The way out when the page and the machine disagree: everything
+             this workspace has going is stopped and the page starts over.
+             Outside the lock on purpose — a run that will not stop is the
+             case it is for. -->
+        <div class="sidebar-section sidebar-foot mt-auto px-3 pb-4">
+            <button type="button" class="nav-item fresh-btn" id="fresh-btn"
+                    title="Stop every run, quick test, leftover container and download of this workspace, then reload">
+                <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/>
+                    <polyline points="12.5,1.5 12.5,4.5 9.5,4.5"/>
+                </svg>
+                <span class="fresh-label">reset</span>
+            </button>
+        </div>
+
     </aside>
 
     <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
@@ -128,7 +143,9 @@
                  dies in its first task, so it is said here instead. -->
             <div class="kpi">
                 <div class="kpi-label">Container engine</div>
-                <div class="flex min-w-0 items-center gap-2" title="{{ container.detail }}">
+                <div class="flex min-w-0 items-center gap-2" id="container-tile"
+                     title="{{ container.detail }}"
+                     data-check="{{ container.checking | tojson | forceescape if container.check }}">
                     <div class="pulse-dot {{ 'ok' if container.ok else 'bad' }}"></div>
                     <span class="kpi-value">{{ container.label }}</span>
                 </div>
@@ -137,44 +154,43 @@
 
         <!-- What the two engine tiles above mean in steps. Rendered with the
              page, since installing either means reloading it anyway. -->
-        {% if setup %}
-        <section class="setup-note" aria-label="Before a run can start">
-            {% for item in setup %}
-            <div class="setup-item">
-                <div class="setup-head">
-                    <span class="restart-mark" aria-hidden="true">⚠</span>{{ item.label }}
-                </div>
-                <ol class="setup-steps">
-                    {% for step in item.fix %}
-                    <li>
-                        {% if step.href %}<a href="{{ step.href }}" target="_blank"
-                           rel="noopener noreferrer">{{ step.text }}</a>{% else %}{{ step.text }}{% endif %}
-                        {% if step.code %}<code class="setup-code">{{ step.code }}</code>{% endif %}
-                    </li>
-                    {% endfor %}
-                </ol>
-            </div>
-            {% endfor %}
-        </section>
-        {% endif %}
+        <div id="setup-slot">{% include '_setup.html' %}</div>
 
         <!-- ── Workspace ──────────────────────────────────────────
              Two views, one page: configuring a run, and reading what one
              wrote. Hidden rather than unloaded, so the console keeps
              printing while the outputs are being browsed. -->
         <div id="view-config">
-        <div class="grid min-w-0 gap-x-12
-                    wide:grid-cols-[minmax(0,1fr)_minmax(420px,480px)] wide:items-start">
 
-            <!-- .flow: the steps in order, their numbers joined down the
-                 margin (see .flow in styles/app.css). -->
-            <div class="flow flex min-w-0 flex-col">
+        <!-- The five steps as a process bar, pinned while the page scrolls
+             under it: what is done (green), what is not yet (grey), where
+             you are (underlined in blue), and a
+             way to jump to any of them. Done is read off each section's own
+             step number, which the forms already mark (syncSteps). -->
+        <nav class="steps-bar" id="steps-bar" aria-label="Steps">
+            <a class="chev" href="#step-workflow" data-section="step-workflow" data-step="workflow-step">
+                <span class="chev-num">1</span><span class="chev-label">Workflow</span></a>
+            <a class="chev" href="#db-card" data-section="db-card" data-step="db-step">
+                <span class="chev-num">2</span><span class="chev-label">Databases</span></a>
+            <a class="chev" href="#step-config" data-section="step-config" data-step="config-step">
+                <span class="chev-num">3</span><span class="chev-label">Configuration</span></a>
+            <a class="chev" href="#step-samples" data-section="step-samples" data-step="samples-step">
+                <span class="chev-num">4</span><span class="chev-label">Samples</span></a>
+            <a class="chev" href="#step-console" data-section="step-console" data-step="run-step">
+                <span class="chev-num">5</span><span class="chev-label">Run</span></a>
+        </nav>
+        <!-- The console's width is the user's (--dock-w, set by dragging its
+             left edge); until they choose, two fifths of the room. -->
+        <div class="grid min-w-0 gap-x-12" id="config-grid"
+             style="--dock-default: minmax(460px, 40%)">
 
-                <!-- 1. Select workflow -->
-                <section class="section card">
+            <div class="flex min-w-0 flex-col">
+
+                <!-- 1. Workflow -->
+                <section class="section card" id="step-workflow">
                     <div class="card-head">
                         <div class="step-num {{ 'done' if run.pipeline_id }}" id="workflow-step">1</div>
-                        <span class="card-title">Select workflow</span>
+                        <span class="card-title">Workflow</span>
                         <div class="card-actions">
                             <!-- Shown only for a pipeline that ships a test
                                  profile of its own (config.py "test_profile"),
@@ -223,7 +239,7 @@
                     </div>
                 </section>
 
-                <!-- 2. Reference databases. Installed once, into timon's own
+                <!-- 2. Databases. Installed once, into timon's own
                      data directory, and found there by every pipeline. Second, because
                      which ones a run reads depends on the workflow chosen above; a
                      run that reads a missing one cannot start, and once they
@@ -233,40 +249,34 @@
                      stay stoppable. -->
                 <section class="card db-card" id="db-card" aria-labelledby="db-title">
                     <div class="card-head">
-                        <div class="step-num {{ 'done' if databases.installed }}" id="db-step">2</div>
-                        <span class="card-title" id="db-title">Reference databases</span>
+                        <div class="step-num {{ 'done' if databases.done }}" id="db-step">2</div>
+                        <span class="card-title" id="db-title">Databases</span>
                         <div class="card-actions">
                             <button type="button" class="btn btn-primary" id="db-install-btn"
-                                    onclick="dbInstall()"
+                                    onclick="dbInstall()" {{ 'hidden' if not databases.offers_bundle }}
                                     {{ 'disabled' if databases.installed or not databases.can_install }}>
                                 {{ 'installed' if databases.installed else 'install databases' }}</button>
                         </div>
                     </div>
                     <div class="card-body">
-                        <!-- What is standing between this configuration and
-                             a run. Amber, like every other errand on the page. -->
-                        <div class="db-note" id="db-note" hidden>
-                            <span class="restart-line">
-                                <span class="restart-mark" aria-hidden="true">⚠</span>
-                                <span id="db-note-text"></span>
-                            </span>
-                        </div>
+                        <p class="pick-first">Choose a workflow above first.</p>
                         <div id="db-list"></div>
                         <div class="db-foot card-sub" id="db-foot"></div>
                     </div>
                 </section>
 
-                <!-- 3. Run configuration -->
-                <section class="section card">
+                <!-- 3. Configuration -->
+                <section class="section card" id="step-config">
                     <div class="card-head">
                         <div class="step-num" id="config-step">3</div>
-                        <span class="card-title">Run configuration</span>
+                        <span class="card-title">Configuration</span>
                         <div class="card-actions">
                             <button type="button" class="btn btn-edit" id="config-edit-btn"
                                     onclick="unlockForm('config-form','config-edit-btn','config-step')">edit</button>
                         </div>
                     </div>
                     <div class="card-body">
+                        <p class="pick-first">Choose a workflow above first.</p>
                         <!-- novalidate: a folded or inactive section can hold a field the
                              browser would refuse, and it would do so silently, pointing
                              at nothing on screen. Numbers are checked by the page as
@@ -295,8 +305,9 @@
                                 </span>
                                 <label class="check-item" id="restart-resume-wrap" hidden>
                                     <input type="checkbox" id="resume" name="resume" checked>
-                                    continue it — finished steps are reused
+                                    resume it — skip the steps that already finished
                                 </label>
+                                <span class="restart-hint" id="restart-hint"></span>
                             </div>
 
                             <div class="mt-5 border-t border-edge-soft pt-4">
@@ -313,17 +324,19 @@
                             </div>
 
                             <div class="mt-4 flex justify-end gap-2">
-                                <button type="submit" class="btn btn-primary">save configuration</button>
+                                <button type="submit" class="btn btn-primary {{ 'blocked' if not databases.done }}"
+                                        id="config-save-btn"
+                                        aria-disabled="{{ 'false' if databases.done else 'true' }}">save configuration</button>
                             </div>
                         </form>
                     </div>
                 </section>
 
-                <!-- 4. Sample sheet -->
-                <section class="section card">
+                <!-- 4. Samples -->
+                <section class="section card" id="step-samples">
                     <div class="card-head">
                         <div class="step-num" id="samples-step">4</div>
-                        <span class="card-title">Sample sheet</span>
+                        <span class="card-title">Samples</span>
                         <span class="card-sub min-w-0 flex-1 truncate max-tablet:hidden"
                               title="the folder timon was launched in">{{ workspace }}</span>
                         <div class="card-actions">
@@ -334,19 +347,32 @@
                                 </svg>
                                 scan folder
                             </button>
+                            <!-- A sheet the user already has: chosen here, or
+                                 dropped anywhere on the table. Read by the
+                                 server (samples.read_sheet) into rows that
+                                 are saved like any typed in. -->
+                            <button type="button" class="btn" id="import-btn"
+                                    title="load a sample sheet (CSV or TSV) — or drop one on the table">
+                                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M8 2v8"/><path d="M4.5 6.5 8 10l3.5-3.5"/><path d="M2.5 11v3h11v-3"/>
+                                </svg>
+                                import sheet
+                            </button>
+                            <input type="file" id="import-file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden>
                             <button class="btn btn-primary" id="add-row-btn">+ add row</button>
                             <button type="button" class="btn btn-edit" id="sample-edit-btn"
                                     onclick="unlockSampleSheet()">edit</button>
                         </div>
                     </div>
                     <div class="card-body">
+                        <p class="pick-first">Choose a workflow above first.</p>
                         <form id="sample-form">
                             <div id="tbl-wrap" class="tbl-wrap">
                                 <table class="samples">
                                     <thead id="sample-thead">
                                         <tr>
                                             {% for col in columns %}
-                                            <th>{{ col }}</th>
+                                            <th tabindex="0" data-tip="{{ column_help.get(col, '') }}">{{ col }}</th>
                                             {% endfor %}
                                             <th style="width:32px;"></th>
                                         </tr>
@@ -357,10 +383,10 @@
                                             {% for col in columns %}
                                             <td>
                                                 {% if col == 'date' %}
-                                                <input type="date" name="{{ col }}" value="{{ row[col] }}" required>
+                                                <input type="date" name="{{ col }}" value="{{ row[col] }}"{{ ' required' if col in required_columns }}>
                                                 {% elif col in path_columns %}
                                                 <div class="cell-path">
-                                                    <input name="{{ col }}" value="{{ row[col] }}" required>
+                                                    <input name="{{ col }}" value="{{ row[col] }}"{{ ' required' if col in required_columns }}>
                                                     <button type="button" class="pick-btn" onclick="openBrowser(this)"
                                                             data-pick="{{ path_columns[col] }}" data-seq="1" data-label="{{ col }}"
                                                             aria-label="browse for {{ col }}" title="browse">
@@ -371,7 +397,7 @@
                                                     </button>
                                                 </div>
                                                 {% else %}
-                                                <input name="{{ col }}" value="{{ row[col] }}" required>
+                                                <input name="{{ col }}" value="{{ row[col] }}"{{ ' required' if col in required_columns }}>
                                                 {% endif %}
                                             </td>
                                             {% endfor %}
@@ -398,23 +424,50 @@
 
             </div>
 
-            <!-- 5. Execution console — docks beside the steps on wide screens -->
-            <section class="section card console-dock">
+            <!-- 5. Run: the console — docks beside the steps on wide screens -->
+            <section class="section card console-dock" id="step-console">
+                <div class="dock-grip" id="dock-grip" role="separator" aria-orientation="vertical"
+                     aria-label="Drag to widen the console" title="drag to widen · double-click to reset" tabindex="0"></div>
                 <div class="card-head">
-                    <div class="step-num">5</div>
-                    <span class="card-title">Execution console</span>
+                    <div class="step-num {{ 'done' if run.can_start }}" id="run-step">5</div>
+                    <span class="card-title">Run</span>
                     <div class="card-actions">
                         <span id="term-state" class="card-sub"></span>
+                        <!-- How the console reads, not what it holds: text
+                             size, wrapping, a copy of it, and room. Each is the
+                             page's own and kept in this browser. -->
+                        <div class="term-tools" role="group" aria-label="Console view">
+                            <button type="button" class="term-tool" id="term-smaller" title="smaller text" aria-label="Smaller text">A−</button>
+                            <button type="button" class="term-tool" id="term-bigger" title="larger text" aria-label="Larger text">A+</button>
+                            <button type="button" class="term-tool" id="term-wrap" aria-pressed="true"
+                                    title="wrap long lines (off: scroll sideways)" aria-label="Wrap long lines">
+                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12M2 8h9.5a2.25 2.25 0 0 1 0 4.5H8"/><path d="m9.5 10.5-2 2 2 2"/><path d="M2 12.5h3"/></svg>
+                            </button>
+                            <button type="button" class="term-tool" id="term-copy" title="copy everything in the console" aria-label="Copy console text">
+                                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+                            </button>
+                            <button type="button" class="term-tool" id="term-expand" aria-pressed="false"
+                                    title="widen the console (Esc to put it back)" aria-label="Widen console">
+                                <svg class="when-off" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/></svg>
+                                <svg class="when-on" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5 14 2M6.5 9.5 2 14"/></svg>
+                            </button>
+                        </div>
                         <!-- Clears what is on screen only: the run and the tail
                              watching its log go on, and output keeps arriving. -->
-                        <button type="button" class="btn" id="term-clear-btn" onclick="termClear()"
+                        <button type="button" class="btn" id="term-clear-btn" onclick="termClear(true)"
                                 title="clear the console (the run keeps going)" aria-label="Clear console">clear</button>
                         <button type="button" class="btn" id="results-jump">browse results</button>
                     </div>
                 </div>
                 <div class="card-body card-body-flush">
-                    <div class="terminal" id="terminal">
-                        <div class="term-line t-dim">── waiting for launch ──</div>
+                    <div class="term-wrap">
+                        <div class="terminal" id="terminal">
+                            <div class="term-line t-dim">── waiting for launch ──</div>
+                        </div>
+                        <!-- Shown when output arrives while the user has
+                             scrolled up to read: the console no longer
+                             follows, and this is the way back to it. -->
+                        <button type="button" class="term-latest" id="term-latest" hidden>↓ latest output</button>
                     </div>
                 </div>
             </section>
@@ -503,22 +556,42 @@
 </div>
 
 <!-- ── File browser ─────────────────────────────────────────
-     Opens on the launch directory. Everything above it is refused by the
-     server until the user grants it here, for this session only. -->
+     Laid out as the macOS open dialog is, because that is the one the
+     import sheet button opens and the two should not feel like different
+     tools: places on the left, back / forward and a path to type at the
+     top, a sortable listing, a single click to select and a double one to
+     open. It cannot *be* that dialog: the browser hands a page a file's
+     bytes and never its path, and a sample sheet needs the path — so the
+     listing comes from the server (files.listing) and nothing is copied.
+     It opens on the launch directory and reaches the whole disk once
+     asked; "lock to workspace" narrows it again for this session. -->
 <div class="fb-overlay" id="fb-overlay" hidden>
     <div class="fb-modal" role="dialog" aria-modal="true" aria-labelledby="fb-title">
 
         <div class="fb-head">
-            <span class="card-title" id="fb-title">Choose files</span>
+            <span class="card-title" id="fb-title">Choose a file</span>
             <span class="card-sub" id="fb-target"></span>
             <button type="button" class="fb-x" id="fb-close" aria-label="Close browser">×</button>
         </div>
 
         <div class="fb-bar">
-            <button type="button" class="btn" id="fb-up" aria-label="Parent folder">
-                <span id="fb-up-glyph">↑</span> up
-            </button>
-            <div class="fb-crumbs" id="fb-crumbs"></div>
+            <div class="fb-nav">
+                <button type="button" class="fb-navbtn" id="fb-back" aria-label="Back" title="back">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3 5 8l5 5"/></svg>
+                </button>
+                <button type="button" class="fb-navbtn" id="fb-fwd" aria-label="Forward" title="forward">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg>
+                </button>
+                <button type="button" class="fb-navbtn" id="fb-up" aria-label="Parent folder" title="enclosing folder (⌘↑)">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3"/><path d="M3.5 7.5 8 3l4.5 4.5"/></svg>
+                </button>
+            </div>
+            <!-- Typed or pasted, as ⇧⌘G takes one in the Mac dialog: a
+                 folder opens, a file opens its folder with it selected. -->
+            <input type="text" class="fb-path" id="fb-path" spellcheck="false" autocomplete="off"
+                   aria-label="Go to folder" title="type or paste a path, then press Enter">
+            <input type="search" class="fb-search" id="fb-search" placeholder="filter" autocomplete="off"
+                   aria-label="Filter this folder">
             <span class="fb-badge" id="fb-badge" hidden>outside workspace</span>
             <button type="button" class="btn" id="fb-lock" hidden>lock to workspace</button>
         </div>
@@ -538,21 +611,35 @@
             </div>
         </div>
 
-        <div class="fb-list" id="fb-list"></div>
+        <div class="fb-main">
+            <!-- The sidebar: files.places(), then the folders this page last
+                 picked from. A strip across the top on a phone. -->
+            <nav class="fb-side" id="fb-places" aria-label="Places"></nav>
+
+            <div class="fb-pane">
+                <div class="fb-cols" id="fb-cols" role="row">
+                    <button type="button" class="fb-col name" data-sort="name">Name</button>
+                    <button type="button" class="fb-col size" data-sort="size">Size</button>
+                    <button type="button" class="fb-col when" data-sort="mtime">Modified</button>
+                </div>
+                <div class="fb-list" id="fb-list" tabindex="0" role="listbox" aria-label="Folder contents"></div>
+                <!-- Where the listing is, as Finder's path bar: each part a
+                     folder to go back to. -->
+                <div class="fb-crumbs" id="fb-crumbs"></div>
+            </div>
+        </div>
 
         <!-- The sequence filter belongs to the sample sheet, whose columns
              hold reads; a parameter's path is a database, which it would
-             hide. A folder is picked by standing in it. fbOpen() hides what
-             the field being filled has no use for. -->
+             hide. fbOpen() hides what the field being filled has no use for. -->
         <div class="fb-foot">
             <label class="check-item" id="fb-seq-wrap">
                 <input type="checkbox" id="fb-seq" checked> sequence files only
             </label>
-            <span class="card-sub" id="fb-count">0 selected</span>
+            <span class="fb-choice" id="fb-choice"></span>
             <div class="fb-actions">
-                <button type="button" class="btn" id="fb-cancel">cancel</button>
-                <button type="button" class="btn" id="fb-use-dir" hidden>use this folder</button>
-                <button type="button" class="btn btn-primary" id="fb-use">use selection</button>
+                <button type="button" class="btn" id="fb-cancel">Cancel</button>
+                <button type="button" class="btn btn-primary" id="fb-use">Open</button>
             </div>
         </div>
 
@@ -589,11 +676,45 @@
 <div id="toast-host" class="fixed bottom-5 right-5 z-[9999] flex flex-col gap-2
                             max-compact:bottom-3 max-compact:left-3 max-compact:right-3"></div>
 
+<!-- The hover box for anything carrying data-tip. One box, fixed to the
+     viewport, because a header inside the sample table's scroll area would
+     have its own box cut off by it. -->
+<div id="tip" class="tip" role="tooltip" hidden></div>
+
 <script src="{{ url_for('static', filename='js/socket.io.js') }}"></script>
 <script>
+    // Hover, or focus — a phone has no hover, and a tap focuses.
+    (function () {
+        const tip = document.getElementById('tip');
+        function show(el) {
+            if (!el.dataset.tip) return;
+            tip.textContent = el.dataset.tip;
+            tip.hidden = false;
+            const r = el.getBoundingClientRect();
+            const w = tip.offsetWidth;
+            tip.style.left = Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px';
+            tip.style.top = (r.bottom + 6) + 'px';
+        }
+        const hide = () => { tip.hidden = true; };
+        document.addEventListener('mouseover', e => {
+            const el = e.target.closest('[data-tip]');
+            if (el) show(el); else if (!tip.hidden && !document.activeElement?.closest?.('[data-tip]')) hide();
+        });
+        document.addEventListener('focusin', e => {
+            const el = e.target.closest('[data-tip]');
+            if (el) show(el); else hide();
+        });
+        document.addEventListener('focusout', hide);
+        document.addEventListener('scroll', hide, true);
+    })();
     const socket = io();
     let activeCols = {{ columns | tojson }};
     let activePathCols = {{ path_columns | tojson }};
+    // What each column accepts, for the hover box on its header.
+    let activeColHelp = {{ column_help | tojson }};
+    // Only these are outlined red while empty: an optional cell left blank
+    // is not a mistake, and the save judges pairs and either-or groups.
+    let activeRequired = {{ required_columns | tojson }};
 
     // ── Ship's wheel ────────────────────────────────────────────
     // The logo's wheel turns while nextflow is running, and takes a short
@@ -672,6 +793,8 @@
     // ── Helpers ─────────────────────────────────────────────────
     function setRunReady(ready) {
         document.getElementById('run-btn').disabled = !ready;
+        // Step 5 is done when there is nothing left but to press run.
+        document.getElementById('run-step').classList.toggle('done', !!ready);
     }
 
     function updateRowCount() {
@@ -713,7 +836,7 @@
             const type = c === 'date' ? 'date' : 'text';
             // The value is often a path the folder scan found, so a file name
             // decides it: escaped, or a quote in one would end the attribute.
-            const input = `<input type="${type}" name="${fbEscape(c)}" value="${fbEscape(data[c] || '')}" required>`;
+            const input = `<input type="${type}" name="${fbEscape(c)}" value="${fbEscape(data[c] || '')}"${activeRequired.includes(c) ? ' required' : ''}>`;
             if (!(c in activePathCols)) return `<td>${input}</td>`;
             return `<td><div class="cell-path">${input}` +
                    `<button type="button" class="pick-btn" onclick="openBrowser(this)" ` +
@@ -724,7 +847,7 @@
     }
 
     function rebuildTable(cols, rows = []) {
-        let hdr = cols.map(c => `<th>${fbEscape(c)}</th>`).join('') + '<th style="width:32px;"></th>';
+        let hdr = cols.map(c => `<th tabindex="0" data-tip="${fbEscape(activeColHelp[c] || '')}">${fbEscape(c)}</th>`).join('') + '<th style="width:32px;"></th>';
         document.getElementById('sample-thead').innerHTML = `<tr>${hdr}</tr>`;
         document.getElementById('sample-tbody').innerHTML = rows.map(r => buildRow(cols, r)).join('');
         updateRowCount();
@@ -735,12 +858,15 @@
         document.getElementById(formId).classList.add('form-locked');
         document.getElementById(editBtnId).style.display = 'inline-flex';
         if (stepNumId) document.getElementById(stepNumId).classList.add('done');
+        // The card's step boxes are the form's own, so they lock with it.
+        if (window.dbReady) dbPaint();
     }
 
     function unlockForm(formId, editBtnId, stepNumId) {
         document.getElementById(formId).classList.remove('form-locked');
         document.getElementById(editBtnId).style.display = 'none';
         if (stepNumId) document.getElementById(stepNumId).classList.remove('done');
+        if (window.dbReady) dbPaint();
     }
 
     function lockSampleSheet() {
@@ -748,6 +874,7 @@
         document.getElementById('sample-edit-btn').style.display = 'inline-flex';
         document.getElementById('add-row-btn').style.display = 'none';
         document.getElementById('scan-btn').style.display = 'none';
+        document.getElementById('import-btn').style.display = 'none';
         document.getElementById('sample-save-btn').style.display = 'none';
         document.getElementById('samples-step').classList.add('done');
     }
@@ -757,6 +884,7 @@
         document.getElementById('sample-edit-btn').style.display = 'none';
         document.getElementById('add-row-btn').style.display = 'inline-flex';
         document.getElementById('scan-btn').style.display = 'inline-flex';
+        document.getElementById('import-btn').style.display = 'inline-flex';
         document.getElementById('sample-save-btn').style.display = 'inline-flex';
         document.getElementById('samples-step').classList.remove('done');
         // Reset validated count back to row count until re-saved
@@ -796,12 +924,11 @@
         return wanted.some(w => w === value || String(w) === String(value));
     }
 
-    function syncParams() {
+    // The parameters the form, as it stands, switches off.
+    function inactiveParams(vals) {
         const area = document.getElementById('params-area');
-        if (!area) return;
-        const vals  = paramValues();
-        const items = Array.from(area.querySelectorAll('[data-param]'));
-        const off   = new Set();
+        const items = area ? Array.from(area.querySelectorAll('[data-param]')) : [];
+        const off = new Set();
         // A parameter can hang off one that is itself switched off ("skip
         // Nanoplot" under "skip QC"), so this settles rather than evaluating
         // once; each pass can only add, so it terminates.
@@ -813,7 +940,16 @@
             if (!dropped.length) break;
             dropped.forEach(el => off.add(el.dataset.param));
         }
-        items.forEach(el => { el.hidden = off.has(el.dataset.param); });
+        return off;
+    }
+
+    function syncParams() {
+        const area = document.getElementById('params-area');
+        if (!area) return;
+        const items = Array.from(area.querySelectorAll('[data-param]'));
+        const off   = inactiveParams(paramValues());
+        // A moved box is drawn on the databases card, beside its database.
+        items.forEach(el => { el.hidden = off.has(el.dataset.param) || 'moved' in el.dataset; });
 
         // A grid, a checkbox row or a whole section with nothing left in it is
         // a heading for a step this run does not take.
@@ -825,6 +961,8 @@
         syncResets();
         // A reset or a pipeline switch replaces values without an input event.
         document.querySelectorAll('#params-area input[data-number]').forEach(markNumber);
+        // The card's step boxes and its amber follow the form as it changes.
+        if (window.dbReady) dbPaint();
     }
 
     // Puts one section back to the defaults the server rendered into it
@@ -999,12 +1137,15 @@
     // otherwise put tens of thousands of elements on the page, and nobody
     // scrolls back that far into a nextflow log.
     const TERM_SCROLLBACK = 4000;
-    // The width nextflow draws for when its output is not a terminal. It
-    // counts the lines it goes back up over as a screen that wide would wrap
-    // them, so the console has to wrap at the same place: a work directory
-    // path is two rows to nextflow, and taken as one, the next redraw of its
-    // table lands a row too high.
+    // The width nextflow draws for. It counts the lines it goes back up over
+    // as a screen that wide would wrap them, so the console has to wrap at
+    // the same place: a work directory path is two rows to nextflow, and
+    // taken as one, the next redraw of its table lands a row too high.
+    // timon tells nextflow a width (nextflow.log_width) and writes the same
+    // one into the log ahead of the run as a terminal resize, CSI 8;;<cols>t,
+    // which is how it gets here (termCsi). A log from before that is 80.
     const TERM_COLS = 80;
+    term.cols = TERM_COLS;
 
     function termEl() {
         return term.el || (term.el = document.getElementById('terminal'));
@@ -1018,16 +1159,22 @@
     }
 
     function sgrReset() {
-        return { colour: '', bold: false, dim: false, italic: false, underline: false };
+        return { colour: '', bg: '', bold: false, dim: false, italic: false,
+                 underline: false, strike: false, inverse: false, hidden: false };
     }
 
-    function termClear() {
+    // keepWidth: the clear button, mid-run, leaves the width the run was
+    // drawn for. A new log being read from its start sets its own.
+    function termClear(keepWidth) {
         termEl().innerHTML = '';
         term.row = term.col = term.floor = 0;
         term.sgr = sgrReset();
         term.pen = '';
+        term.link = '';
         term.pending = '';
         term.dirty.clear();
+        if (!keepWidth) term.cols = TERM_COLS;
+        termLatest(false);
     }
     term.sgr = sgrReset();
 
@@ -1091,6 +1238,7 @@
                 const m = TERM_ESC.exec(text);
                 if (m) {
                     if (m[2]) termCsi(m[2], m[1] || '');
+                    else if (m[0].startsWith('\x1b]8;')) termOsc8(m[0]);
                     i = TERM_ESC.lastIndex;
                     continue;
                 }
@@ -1110,7 +1258,7 @@
             } else if (ch === '\b') {
                 term.col = Math.max(0, term.col - 1);
             } else if (ch === '\t') {
-                term.col = Math.min(TERM_COLS - 1, (Math.floor(term.col / 8) + 1) * 8);
+                term.col = Math.min(term.cols - 1, (Math.floor(term.col / 8) + 1) * 8);
             } else if (ch >= ' ' && ch !== '\x7f') {
                 TERM_PLAIN.lastIndex = i;
                 const run = TERM_PLAIN.exec(text)[0];
@@ -1125,6 +1273,15 @@
         for (const line of term.dirty) if (line.isConnected) termPaint(line);
         term.dirty.clear();
         if (stick) t.scrollTop = t.scrollHeight;
+        else if (text) termLatest(true);
+    }
+
+    // A hyperlink a program wrapped round some text (OSC 8): the URI rides
+    // on the pen with the colours, so the text it covers becomes the link.
+    function termOsc8(seq) {
+        const body = seq.replace(/^\x1b\]8;[^;]*;/, '').replace(/(\x07|\x1b\\)$/, '');
+        term.link = /^(https?|ftp|file):/i.test(body) ? body : '';
+        term.pen = sgrPen(term.sgr);
     }
 
     function termWrite(text) {
@@ -1135,7 +1292,7 @@
             // Wrapped the way a terminal wraps: only when there is a
             // character to put past the edge, so a line of exactly the full
             // width followed by a newline is one row, not two.
-            if (term.col >= TERM_COLS) {
+            if (term.col >= term.cols) {
                 term.dirty.add(line);
                 term.row++;
                 term.col = 0;
@@ -1154,7 +1311,13 @@
     function termCsi(final, params) {
         if (final === 'm') {
             ansiApply(term.sgr, params);
-            term.pen = sgrClasses(term.sgr);
+            term.pen = sgrPen(term.sgr);
+            return;
+        }
+        // xterm's "resize the text area": the width the run was drawn for.
+        if (final === 't') {
+            const [op, , cols] = params.split(';').map(v => parseInt(v, 10));
+            if (op === 8 && cols >= 40 && cols <= 500) term.cols = cols;
             return;
         }
         if (/^[<=>?]/.test(params)) return;   // cursor visibility and other modes
@@ -1166,9 +1329,9 @@
         case 'B': term.row += count; break;
         case 'E': term.row += count; term.col = 0; break;
         case 'F': term.row = Math.max(term.floor, term.row - count); term.col = 0; break;
-        case 'C': term.col = Math.min(TERM_COLS - 1, term.col + count); break;
+        case 'C': term.col = Math.min(term.cols - 1, term.col + count); break;
         case 'D': term.col = Math.max(0, term.col - count); break;
-        case 'G': term.col = Math.min(TERM_COLS - 1, count - 1); break;
+        case 'G': term.col = Math.min(term.cols - 1, count - 1); break;
         case 'K': {
             const l = line();
             if (!l) break;
@@ -1210,15 +1373,42 @@
             if (c < text.length && cls[c] === cls[start]) continue;
             const chunk = text.slice(start, c).join('');
             if (cls[start]) {
-                const span = document.createElement('span');
-                span.className = cls[start];
-                span.textContent = chunk;
+                // A pen is "classes|style|link": see sgrPen.
+                const [classes, style, href] = cls[start].split('\x1f');
+                // A file:// link (nextflow's, from a task hash to its work
+                // folder) cannot be opened from a page; its path is shown
+                // on hover instead, which is what it was there to say.
+                const local = href && href.startsWith('file:');
+                const span = document.createElement(href && !local ? 'a' : 'span');
+                if (classes) span.className = classes;
+                if (style) span.style.cssText = style;
+                if (local) { const path = href.replace(/^file:\/\/[^\/]*/, ''); let shown = path; try { shown = decodeURI(path); } catch { /* left as written */ } span.title = span.dataset.path = shown; span.textContent = chunk; }
+                else if (href) { span.href = href; span.target = '_blank'; span.rel = 'noopener noreferrer'; span.textContent = chunk; }
+                else termText(span, chunk);
                 line.appendChild(span);
             } else {
-                line.appendChild(document.createTextNode(chunk));
+                termText(line, chunk);
             }
             start = c;
         }
+    }
+
+    // Text, with every web address in it made a link: a pipeline's
+    // repository, a container registry, nextflow's own docs in an error.
+    const TERM_URL = /\b(?:https?|ftp):\/\/[^\s"'<>`]+[^\s"'<>`.,;:!?)\]}]/g;
+    function termText(parent, text) {
+        let at = 0;
+        TERM_URL.lastIndex = 0;
+        for (let m; (m = TERM_URL.exec(text)) !== null; ) {
+            if (m.index > at) parent.appendChild(document.createTextNode(text.slice(at, m.index)));
+            const a = document.createElement('a');
+            a.href = m[0]; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            a.className = 'term-link';
+            a.textContent = m[0];
+            parent.appendChild(a);
+            at = m.index + m[0].length;
+        }
+        if (at < text.length) parent.appendChild(document.createTextNode(at ? text.slice(at) : text));
     }
 
     // ── what a log line is about ────────────────────────────────
@@ -1242,8 +1432,11 @@
     // Inside an otherwise plain line: the task hash, the progress and the
     // mark nextflow ends a process line with. Enough to find a process at a
     // glance without painting the line a colour it has not earned.
-    const TERM_TOKENS = /(\[[0-9a-f]{2}\/[0-9a-f]{6,}\])|(\[\s*\d+%\s*\])|([✔✓])|([✘✗✖])/g;
-    const TERM_TOKEN_CLASSES = ['t-dim', 't-blue', 't-green', 't-red'];
+    // Also the bare form nextflow writes when it is not drawing a table
+    // ("[PROCESS 0a/ce3c42] WF:STEP (tag)") — older logs are in it — and a
+    // process's name, which is what the eye is looking for in either.
+    const TERM_TOKENS = /(\[(?:PROCESS )?[0-9a-f]{2}\/[0-9a-f]{6,}\])|(\[\s*\d+%\s*\])|([✔✓])|([✘✗✖])|((?<=(?:process > |\] ))[A-Z][A-Z0-9_]*(?::[A-Z0-9_]+)+)|(\b(?:https?|ftp):\/\/[^\s"'<>`]+[^\s"'<>`.,;:!?)\]}])/g;
+    const TERM_TOKEN_CLASSES = ['t-dim', 't-blue', 't-green', 't-red', 't-proc', 'term-link'];
 
     function termTokens(line, text) {
         let at = 0;
@@ -1251,7 +1444,8 @@
         for (let m; (m = TERM_TOKENS.exec(text)) !== null; ) {
             if (m.index > at) line.appendChild(document.createTextNode(text.slice(at, m.index)));
             const which = m.slice(1).findIndex(group => group !== undefined);
-            const span = document.createElement('span');
+            const span = document.createElement(TERM_TOKEN_CLASSES[which] === 'term-link' ? 'a' : 'span');
+            if (span.tagName === 'A') { span.href = m[0]; span.target = '_blank'; span.rel = 'noopener noreferrer'; }
             span.className = TERM_TOKEN_CLASSES[which];
             span.textContent = m[0];
             line.appendChild(span);
@@ -1264,49 +1458,279 @@
     const ANSI_COLOURS = ['black', 'red', 'green', 'yellow',
                           'blue', 'magenta', 'cyan', 'white'];
 
-    function sgrClasses(state) {
+    // What the next character is written with, as one string so two cells
+    // drawn alike compare equal and share a span: "classes␟style␟link".
+    // The sixteen colours are tokens (--color-ansi-*), tuned for this
+    // background; 256-colour and true colour are written as they came,
+    // lifted only as far as reading them on a dark console needs.
+    function sgrPen(state) {
         const classes = [];
-        if (state.colour)    classes.push('a-' + state.colour);
         if (state.bold)      classes.push('a-bold');
         if (state.dim)       classes.push('a-dim');
         if (state.italic)    classes.push('a-italic');
         if (state.underline) classes.push('a-underline');
-        return classes.join(' ');
+        if (state.strike)    classes.push('a-strike');
+        let fg = state.colour, bg = state.bg;
+        if (state.inverse) { [fg, bg] = [bg || 'var(--color-term)', fg || 'var(--color-term-text)']; }
+        const style = [];
+        if (state.hidden) style.push('color:transparent');
+        else if (fg) style.push('color:' + ansiCss(fg, false));
+        if (bg) {
+            style.push('background:' + ansiCss(bg, true));
+            classes.push('a-bg');
+        }
+        const pen = [classes.join(' '), style.join(';'), term.link || ''];
+        return pen.some(Boolean) ? pen.join('\x1f') : '';
+    }
+
+    // A colour as the state holds it — a name ("red", "br-cyan"), an rgb
+    // triple, or a CSS value already — as CSS.
+    function ansiCss(colour, background) {
+        if (Array.isArray(colour)) {
+            const [r, g, b] = background ? colour : ansiReadable(colour);
+            return background ? `rgb(${r} ${g} ${b} / .55)` : `rgb(${r} ${g} ${b})`;
+        }
+        if (colour.startsWith('var(')) return colour;
+        // A background in one of the sixteen is a tint, not a slab: text in
+        // its own colour on top of it must stay legible.
+        return background ? `color-mix(in srgb, var(--color-ansi-${colour}) 32%, transparent)`
+                          : `var(--color-ansi-${colour})`;
+    }
+
+    // A colour chosen for a white terminal is often invisible on this one;
+    // mixed toward white until it reads, and otherwise left as chosen.
+    function ansiReadable([r, g, b]) {
+        const lum = (r, g, b) => [r, g, b].map(v => {
+            v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        let t = 0;
+        while (lum(r + (255 - r) * t, g + (255 - g) * t, b + (255 - b) * t) < 0.16 && t < 1) t += 0.1;
+        return [r, g, b].map(v => Math.round(v + (255 - v) * t));
+    }
+
+    // The xterm 256-colour palette past the sixteen: a 6×6×6 cube, then a
+    // grey ramp.
+    function ansi256(n) {
+        if (n < 8)  return ANSI_COLOURS[n];
+        if (n < 16) return 'br-' + ANSI_COLOURS[n - 8];
+        if (n < 232) {
+            const v = [0, 95, 135, 175, 215, 255];
+            n -= 16;
+            return [v[Math.floor(n / 36)], v[Math.floor(n / 6) % 6], v[n % 6]];
+        }
+        const grey = 8 + (n - 232) * 10;
+        return [grey, grey, grey];
     }
 
     function ansiApply(state, params) {
-        const codes = (params || '0').split(';').map(raw => parseInt(raw || '0', 10));
+        const codes = (params || '0').split(/[;:]/).map(raw => parseInt(raw || '0', 10));
         for (let k = 0; k < codes.length; k++) {
             const code = codes[k];
             if (code === 0) Object.assign(state, sgrReset());
             else if (code === 1)  state.bold = true;
             else if (code === 2)  state.dim = true;
             else if (code === 3)  state.italic = true;
-            else if (code === 4)  state.underline = true;
+            else if (code === 4 || code === 21) state.underline = true;
+            else if (code === 7)  state.inverse = true;
+            else if (code === 8)  state.hidden = true;
+            else if (code === 9)  state.strike = true;
             else if (code === 22) state.bold = state.dim = false;
             else if (code === 23) state.italic = false;
             else if (code === 24) state.underline = false;
+            else if (code === 27) state.inverse = false;
+            else if (code === 28) state.hidden = false;
+            else if (code === 29) state.strike = false;
             else if (code === 39) state.colour = '';
-            else if (code >= 30 && code <= 37) state.colour = ANSI_COLOURS[code - 30];
-            else if (code >= 90 && code <= 97) state.colour = 'br-' + ANSI_COLOURS[code - 90];
+            else if (code === 49) state.bg = '';
+            else if (code >= 30 && code <= 37)   state.colour = ANSI_COLOURS[code - 30];
+            else if (code >= 90 && code <= 97)   state.colour = 'br-' + ANSI_COLOURS[code - 90];
+            else if (code >= 40 && code <= 47)   state.bg = ANSI_COLOURS[code - 40];
+            else if (code >= 100 && code <= 107) state.bg = 'br-' + ANSI_COLOURS[code - 100];
             else if (code === 38 || code === 48) {
-                // Extended colour: its arguments are read past whether or not
-                // it is rendered, or "38;5;34" would be taken for blue. Of
-                // these only the sixteen-colour foregrounds are kept;
-                // backgrounds, 256-colour and true-colour are not, since a
-                // tool's choice of them on this surface is as likely to hide
-                // text as to help.
+                // Extended colour, 256 (5;n) or true colour (2;r;g;b). Its
+                // arguments are read past whatever happens, or "38;5;34"
+                // would be taken for blue.
+                const key = code === 38 ? 'colour' : 'bg';
                 if (codes[k + 1] === 5) {
-                    const idx = codes[k + 2];
-                    if (code === 38 && idx < 8)       state.colour = ANSI_COLOURS[idx];
-                    else if (code === 38 && idx < 16) state.colour = 'br-' + ANSI_COLOURS[idx - 8];
+                    const n = codes[k + 2];
+                    if (n >= 0 && n <= 255) state[key] = ansi256(n);
                     k += 2;
                 } else if (codes[k + 1] === 2) {
+                    const rgb = codes.slice(k + 2, k + 5);
+                    if (rgb.length === 3 && rgb.every(v => v >= 0 && v <= 255)) state[key] = rgb;
                     k += 4;
                 }
             }
         }
     }
+
+    // ── the console's own controls ──────────────────────────────
+    // Remembered in this browser: how someone likes to read a log does not
+    // change between runs, and it is nobody else's business.
+    const TERM_PREFS_KEY = 'timon.console';
+    const termPrefs = Object.assign({ size: 12.5, wrap: true },
+        (() => { try { return JSON.parse(localStorage.getItem(TERM_PREFS_KEY)) || {}; } catch { return {}; } })());
+    const TERM_SIZES = [10, 11, 12, 12.5, 13.5, 15, 16.5, 18];
+
+    function termApplyPrefs() {
+        const t = termEl();
+        t.style.setProperty('--term-size', termPrefs.size + 'px');
+        t.classList.toggle('nowrap', !termPrefs.wrap);
+        document.getElementById('term-wrap').setAttribute('aria-pressed', String(termPrefs.wrap));
+        document.getElementById('term-smaller').disabled = termPrefs.size <= TERM_SIZES[0];
+        document.getElementById('term-bigger').disabled = termPrefs.size >= TERM_SIZES[TERM_SIZES.length - 1];
+        try { localStorage.setItem(TERM_PREFS_KEY, JSON.stringify(termPrefs)); } catch { /* private mode */ }
+    }
+
+    function termResize(step) {
+        const i = TERM_SIZES.findIndex(v => v >= termPrefs.size);
+        const at = Math.max(0, Math.min(TERM_SIZES.length - 1, (i < 0 ? TERM_SIZES.length - 1 : i) + step));
+        const stick = termAtBottom();
+        termPrefs.size = TERM_SIZES[at];
+        termApplyPrefs();
+        if (stick) termEl().scrollTop = termEl().scrollHeight;
+    }
+
+    function termLatest(show) {
+        document.getElementById('term-latest').hidden = !show;
+    }
+
+    // Widened over the page rather than given a page of its own: the run
+    // keeps going, the socket keeps feeding the same element, and Esc or the
+    // button puts it back where it was, scrolled where it was.
+    function termExpand(on) {
+        const dock = document.getElementById('step-console');
+        const was = dock.classList.contains('expanded');
+        on = on === undefined ? !was : on;
+        if (on === was) return;
+        const stick = termAtBottom();
+        dock.classList.toggle('expanded', on);
+        document.body.classList.toggle('console-open', on);
+        const btn = document.getElementById('term-expand');
+        btn.setAttribute('aria-pressed', String(on));
+        btn.title = on ? 'put the console back (Esc)' : 'widen the console (Esc to put it back)';
+        btn.setAttribute('aria-label', on ? 'Restore console' : 'Widen console');
+        if (stick) termEl().scrollTop = termEl().scrollHeight;
+    }
+
+    document.getElementById('term-smaller').addEventListener('click', () => termResize(-1));
+    document.getElementById('term-bigger').addEventListener('click', () => termResize(1));
+    document.getElementById('term-wrap').addEventListener('click', () => {
+        termPrefs.wrap = !termPrefs.wrap;
+        termApplyPrefs();
+    });
+    document.getElementById('term-expand').addEventListener('click', () => termExpand());
+    document.getElementById('term-latest').addEventListener('click', () => {
+        termEl().scrollTop = termEl().scrollHeight;
+        termLatest(false);
+    });
+    termEl().addEventListener('scroll', () => { if (termAtBottom()) termLatest(false); });
+    // Every line as text, the way it reads on screen: what someone pastes
+    // into an issue or a message.
+    document.getElementById('term-copy').addEventListener('click', () => {
+        const text = [...termEl().children].map(l => l.textContent.replace(/​/g, '').replace(/\s+$/, '')).join('\n');
+        navigator.clipboard.writeText(text)
+            .then(() => toast('console copied'))
+            .catch(() => toast('could not copy the console', 'err'));
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && document.getElementById('step-console').classList.contains('expanded')
+            && document.getElementById('fb-overlay').hidden) termExpand(false);
+    });
+    termApplyPrefs();
+
+    // Dragging the docked console's left edge: the steps give up the room.
+    // Kept like the other console preferences; double-click forgets it.
+    (function () {
+        const grid = document.getElementById('config-grid');
+        const grip = document.getElementById('dock-grip');
+        const MIN_DOCK = 380, MIN_STEPS = 520;
+        const apply = w => {
+            if (w) grid.style.setProperty('--dock-w', w + 'px');
+            else grid.style.removeProperty('--dock-w');
+        };
+        const clamp = w => Math.round(Math.max(MIN_DOCK, Math.min(w, grid.clientWidth - MIN_STEPS - 48)));
+        apply(termPrefs.dock);
+        const save = w => { termPrefs.dock = w; termApplyPrefs(); };
+        grip.addEventListener('pointerdown', e => {
+            e.preventDefault();
+            grip.setPointerCapture(e.pointerId);
+            document.body.classList.add('dock-dragging');
+            const right = grid.getBoundingClientRect().right;
+            const stick = termAtBottom();
+            const move = ev => {
+                apply(clamp(right - ev.clientX));
+                if (stick) termEl().scrollTop = termEl().scrollHeight;
+            };
+            const up = ev => {
+                grip.removeEventListener('pointermove', move);
+                grip.removeEventListener('pointerup', up);
+                document.body.classList.remove('dock-dragging');
+                save(clamp(right - ev.clientX));
+            };
+            grip.addEventListener('pointermove', move);
+            grip.addEventListener('pointerup', up);
+        });
+        grip.addEventListener('dblclick', () => { apply(null); save(null); });
+        // The keyboard's way: arrows move the edge 40px at a time.
+        grip.addEventListener('keydown', e => {
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            e.preventDefault();
+            const now = document.getElementById('step-console').getBoundingClientRect().width;
+            const w = clamp(now + (e.key === 'ArrowLeft' ? 40 : -40));
+            apply(w); save(w);
+        });
+    })();
+
+    // ── the steps bar ───────────────────────────────────────────
+    // Done follows each section's step number, whichever code marked it,
+    // so nothing else on the page has to know the bar exists. Current is
+    // the last section whose top has scrolled up to the bar.
+    (function () {
+        const bar = document.getElementById('steps-bar');
+        const chevs = [...bar.querySelectorAll('.chev')];
+        const scroller = document.querySelector('.workspace');
+
+        function syncDone() {
+            chevs.forEach(c => {
+                const num = c.dataset.step && document.getElementById(c.dataset.step);
+                c.classList.toggle('done', !!(num && num.classList.contains('done')));
+            });
+        }
+        function syncCurrent() {
+            const line = bar.getBoundingClientRect().bottom + 24;
+            let current = chevs[0];
+            for (const c of chevs) {
+                const sec = document.getElementById(c.dataset.section);
+                if (sec && sec.getBoundingClientRect().top <= line) current = c;
+            }
+            // Scrolled to the very end, the last section may never reach
+            // the bar; the bottom of the page is still that section.
+            if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) {
+                current = chevs[chevs.length - 1];
+            }
+            chevs.forEach(c => {
+                const on = c === current;
+                c.classList.toggle('current', on);
+                if (on) c.setAttribute('aria-current', 'step');
+                else c.removeAttribute('aria-current');
+            });
+        }
+        chevs.forEach(c => c.addEventListener('click', e => {
+            e.preventDefault();
+            const sec = document.getElementById(c.dataset.section);
+            if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }));
+        const watch = new MutationObserver(syncDone);
+        chevs.forEach(c => {
+            const num = c.dataset.step && document.getElementById(c.dataset.step);
+            if (num) watch.observe(num, { attributes: true, attributeFilter: ['class'] });
+        });
+        scroller.addEventListener('scroll', syncCurrent, { passive: true });
+        window.addEventListener('resize', syncCurrent);
+        syncDone();
+        syncCurrent();
+    })();
 
     // ── 1. Pipeline selection ───────────────────────────────────
     function selectPipe(id) {
@@ -1327,10 +1751,13 @@
                 document.getElementById('pipe-rev').textContent = data.revision || '';
                 document.getElementById('pipe-dot').classList.add('active');
                 document.getElementById('workflow-step').classList.add('done');
+                document.querySelector('.shell').classList.remove('no-pipeline');
                 setCanTest(data.can_test);
                 dbApply(data.databases);
                 activeCols = data.columns;
                 activePathCols = data.path_columns;
+                activeColHelp = data.column_help || {};
+                activeRequired = data.required_columns || [];
                 setParams(data.params_html);
                 rebuildTable(data.columns);
                 // Reset forms to editable state on pipeline switch
@@ -1348,6 +1775,15 @@
     // ── 3. Config form ──────────────────────────────────────────
     document.getElementById('config-form').addEventListener('submit', function(e) {
         e.preventDefault();
+        // Not yet: back up to the databases, which are what is in the way.
+        if (document.getElementById('config-save-btn').classList.contains('blocked')) {
+            const card = document.getElementById('db-card');
+            card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            card.classList.remove('attention');
+            void card.offsetWidth;  // restart the highlight on a second press
+            card.classList.add('attention');
+            return;
+        }
         clearErrors('config-error-list', 'config-errors');
 
         // Refused before the round trip, and shown where the field is: a
@@ -1438,6 +1874,62 @@
             .catch(() => toast('scan failed', 'err'));
     }
 
+    function importSheet(file) {
+        if (!file) return;
+        const fd = new FormData();
+        fd.append('sheet', file);
+        fetch('/import_sample_sheet', { method: 'POST', body: fd })
+            .then(r => r.json())
+            .then(data => {
+                if (!data.ok) { toast(data.error || 'could not import that sheet', 'err'); return; }
+                activeCols = data.columns;
+                rebuildTable(data.columns, data.rows);
+                clearErrors('sample-error-list', 'sample-errors');
+                const extra = data.ignored.length ? ` — ignored ${data.ignored.join(', ')}` : '';
+                toast(`${data.rows.length} sample(s) imported${extra} — review then save`);
+            })
+            .catch(() => toast('could not import that sheet', 'err'));
+    }
+
+    const importFile = document.getElementById('import-file');
+    document.getElementById('import-btn').addEventListener('click', () => importFile.click());
+    importFile.addEventListener('change', () => {
+        importSheet(importFile.files[0]);
+        importFile.value = '';      // the same file again is a new import
+    });
+
+    // Dropped on the table. Only while the sheet can be edited — a locked
+    // or pinned sheet is not the place to land new rows — and only files,
+    // so dragging text about the page does nothing.
+    (function () {
+        const zone = document.getElementById('tbl-wrap');
+        const editable = () => !zone.classList.contains('tbl-locked') &&
+                               !document.querySelector('.shell.app-locked');
+        const carriesFile = e => [...(e.dataTransfer?.types || [])].includes('Files');
+        let depth = 0;
+        zone.addEventListener('dragenter', e => {
+            if (!carriesFile(e) || !editable()) return;
+            e.preventDefault();
+            depth++;
+            zone.classList.add('drop-on');
+        });
+        zone.addEventListener('dragover', e => {
+            if (!carriesFile(e) || !editable()) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+        });
+        zone.addEventListener('dragleave', () => {
+            if (--depth <= 0) { depth = 0; zone.classList.remove('drop-on'); }
+        });
+        zone.addEventListener('drop', e => {
+            depth = 0;
+            zone.classList.remove('drop-on');
+            if (!carriesFile(e) || !editable()) return;
+            e.preventDefault();
+            importSheet(e.dataTransfer.files[0]);
+        });
+    })();
+
     document.getElementById('scan-btn').addEventListener('click', function () {
         fbOpen({ mode: 'dir', label: 'sample sheet', action: 'scan this folder',
                  onPick: scanFolder,
@@ -1449,17 +1941,30 @@
     // above it is refused by the server; the panel this shows is that
     // refusal put to the user, so the rule has one implementation and it
     // is not this one.
+    //
+    // It behaves as the Mac open dialog does — the one "import sheet"
+    // opens — so picking reads and picking a sheet are one gesture: a
+    // click selects, a double click (or Enter) opens a folder or takes a
+    // file, arrows move, typing jumps to a name, ⌘↑ goes up.
     const fb = {
         input:    null,      // the field being filled
         onPick:   null,      // or, instead of a field, what to do with the folder
         label:    '',
         mode:     'file',    // what that field takes; see FB_MODES
         seq:      false,     // offer the sequence-file filter
+        action:   '',        // the primary button's word, when a caller has one
         dir:      null,      // the listing on screen
-        visible:  [],        // what the filter left of it
+        visible:  [],        // what the filters left of it, in sort order
         pending:  null,      // path waiting on a permission answer
-        selected: new Set(),
+        sel:      -1,        // index into visible
+        back:     [],        // folders to go back to
+        fwd:      [],
+        sort:     { key: 'name', dir: 1 },
+        typed:    '', typedAt: 0,
     };
+    // Folders this page picked from, newest first: where the next pick is
+    // likely to be. The page's own memory — nothing on disk keeps it.
+    const fbRecent = [];
 
     // Every field the browser fills holds one path, and what kind of path is
     // declared in config.py — a parameter's "path", a sample-sheet column's
@@ -1487,52 +1992,73 @@
         return (i === 0 ? v : v.toFixed(1)) + units[i];
     }
 
+    // Written one way whatever the browser's locale, like every other date
+    // on the page: the day, the month's name, and the time within a year.
+    const FB_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function fbWhen(t) {
+        if (!t) return '';
+        const d = new Date(t * 1000), now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const day = `${d.getDate()} ${FB_MONTHS[d.getMonth()]}`;
+        if (d.toDateString() === now.toDateString()) return `today ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        return d.getFullYear() === now.getFullYear()
+            ? `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+            : `${day} ${d.getFullYear()}`;
+    }
+
+    const FB_ICON_DIR = `<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M1.5 13.5V3h4.3l1.5 1.8h7.2v8.7z" fill="currentColor" opacity=".9"/></svg>`;
+    const FB_ICON_FILE = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+        stroke-width="1.3" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/></svg>`;
+    const FB_ICON_SEQ = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+        stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3"/>
+        <path d="M5.5 8h5M5.5 10.2h5M5.5 12.4h3"/></svg>`;
+
     function openBrowser(btn) {
         const input   = btn.closest('.cell-path').querySelector('input');
         const mode    = btn.dataset.pick || 'file';
         // Re-picking starts where the field already points rather than back
-        // at the root. Whether the value names a folder or a file is not
-        // knowable here, so both are tried.
+        // at the root, with what it names selected. Whether the value is a
+        // folder or a file is not knowable here, so both are tried.
         const current = input.value.trim();
         const parent  = current ? current.replace(/\/[^\/]*$/, '') : '';
         fbOpen({ input, mode, seq: !!btn.dataset.seq, label: btn.dataset.label || input.name,
-                 start: [current, parent] });
+                 start: [current, parent, fbRecent[0]], select: current });
     }
 
     // opts: input (a field to fill) or onPick (a folder callback), mode,
-    // label, and start — folders to try opening on, in order.
+    // label, action, start — folders to try opening on, in order — and
+    // select, a path to have selected if it is in the one that opens.
     function fbOpen(opts) {
         fb.input  = opts.input || null;
         fb.onPick = opts.onPick || null;
         fb.mode   = opts.mode || 'file';
         fb.seq    = !!opts.seq;
         fb.label  = opts.label || '';
-        fb.selected.clear();
-        const mode = fbMode();
+        fb.action = opts.action || '';
+        fb.back = []; fb.fwd = [];
+        fbEl('fb-search').value = '';
 
-        fbEl('fb-title').textContent  = mode.title;
+        fbEl('fb-title').textContent  = fbMode().title;
         fbEl('fb-target').textContent = '→ ' + fb.label;
         // The sequence-file filter is about reads. A reference database is a
         // directory or a tarball, and the filter would hide exactly the
         // thing being looked for.
         fbEl('fb-seq-wrap').hidden = !fb.seq;
-        fbEl('fb-count').hidden    = fb.mode === 'dir';
-        fbEl('fb-use').hidden      = fb.mode === 'dir';
-        // A folder is navigated into rather than clicked, so picking the one
-        // on screen needs a button of its own.
-        fbEl('fb-use-dir').hidden  = fb.mode !== 'dir' && fb.mode !== 'any';
-        fbEl('fb-use-dir').classList.toggle('btn-primary', fb.mode === 'dir');
-        fbEl('fb-use-dir').textContent = opts.action || 'use this folder';
 
         fbEl('fb-overlay').hidden = false;
         document.body.classList.add('modal-open');
+        fbEl('fb-list').focus();
 
         // Every start is tried before falling back to the root: a stale — or
         // no longer permitted — path must not open with an error or a
         // permission prompt in the user's face.
         const tries = (opts.start || []).filter(Boolean);
         tries.push(null);
-        fbLoad(tries.shift(), { fallbacks: tries });
+        fbLoad(tries.shift(), { fallbacks: tries, select: opts.select });
     }
 
     function closeBrowser() {
@@ -1542,17 +2068,29 @@
         fb.input = null;
         fb.onPick = null;
         fb.pending = null;
-        fb.selected.clear();
+        fb.sel = -1;
         fb.mode = 'file';
         fb.seq  = false;
+    }
+
+    // Where the user asked to go, remembered so "back" can return. Loads
+    // that are not a move of the user's — the opening one, back and
+    // forward themselves — call fbLoad directly.
+    function fbGo(path, opts = {}) {
+        const from = fb.dir && fb.dir.path;
+        fbLoad(path, { ...opts, done: () => {
+            if (from && from !== fb.dir.path) { fb.back.push(from); fb.fwd = []; }
+        }});
     }
 
     // opts.fallbacks: folders to try in turn if this one cannot be opened,
     // ending at the workspace root. Only the opening load has any — a folder
     // the user clicked on and cannot read is worth saying so about.
+    // opts.missing: what to do instead when the path is not a folder.
+    // opts.select: a path to select once the listing is on screen.
     function fbLoad(path, opts = {}) {
         const fallbacks = opts.fallbacks || [];
-        const retry = () => fbLoad(fallbacks[0], { fallbacks: fallbacks.slice(1) });
+        const retry = () => fbLoad(fallbacks[0], { ...opts, fallbacks: fallbacks.slice(1) });
         fetch('/browse?path=' + encodeURIComponent(path || ''))
             .then(r => r.json().then(data => ({ status: r.status, data })))
             .then(({ status, data }) => {
@@ -1563,16 +2101,24 @@
                 }
                 if (!data.ok) {
                     if (fallbacks.length) { retry(); return; }
+                    if (status === 404 && opts.missing) { opts.missing(); return; }
                     toast(data.error || 'cannot open that folder', 'err');
+                    fbPaintPath();
                     return;
                 }
                 fbEl('fb-perm').hidden = true;
                 fb.pending = null;
+                const moved = !fb.dir || fb.dir.path !== data.path;
                 fb.dir = data;
-                // Selection is per folder: a file picked and then walked away
-                // from is not what "use" should fill the field with.
-                fb.selected.clear();
+                // A filter typed for one folder means nothing in the next.
+                if (moved) fbEl('fb-search').value = '';
+                fb.sel = -1;
+                // History first: the back and forward buttons are drawn
+                // from it.
+                if (opts.done) opts.done();
                 fbRender();
+                if (opts.select) fbSelectPath(opts.select);
+                fbSync();
             })
             .catch(() => {
                 if (fallbacks.length) { retry(); return; }
@@ -1587,8 +2133,41 @@
         fbEl('fb-perm').hidden = false;
     }
 
+    // The path box shows where the listing is, written as a person would
+    // type it (~ for home), until someone types in it.
+    function fbPaintPath() {
+        const box = fbEl('fb-path');
+        if (!fb.dir || document.activeElement === box) return;
+        box.value = fb.dir.display;
+        // The end of a long path is where you are; the start is the disk.
+        box.scrollLeft = box.scrollWidth;
+    }
+
+    // A path typed or pasted: a folder is opened, a file has its folder
+    // opened with it selected, as the Mac dialog's "go to folder" does.
+    function fbGoTyped() {
+        const raw = fbEl('fb-path').value.trim();
+        if (!raw) return;
+        fbEl('fb-list').focus();
+        const parent = raw.replace(/\/+$/, '').replace(/\/[^\/]*$/, '') || '/';
+        fbGo(raw, { missing: () => fbGo(parent, { select: raw.replace(/\/+$/, ''),
+            missing: () => { toast('no such folder: ' + raw, 'err'); fbPaintPath(); } }) });
+    }
+
+    const fbPickable = e => e && (e.dir || fb.mode !== 'dir');
+
+    function fbSorted(entries) {
+        const { key, dir } = fb.sort;
+        const val = e => key === 'name' ? e.name.toLowerCase() : (e[key] ?? -1);
+        // Folders stay above files whatever the column, which is what makes
+        // a sort by size or date still read as one folder.
+        return [...entries].sort((a, b) =>
+            (b.dir - a.dir) || (val(a) < val(b) ? -dir : val(a) > val(b) ? dir : 0));
+    }
+
     function fbRender() {
         const d = fb.dir;
+        fbPaintPath();
 
         // Only the ends of a deep path say anything; the middle is folded
         // into one crumb that still navigates to where it was cut.
@@ -1599,76 +2178,111 @@
         fbEl('fb-crumbs').innerHTML = crumbs.map(c =>
             `<button type="button" class="fb-crumb${c.root ? ' root' : ''}" ` +
             `data-path="${fbEscape(c.path)}">${fbEscape(c.name)}</button>`
-        ).join('<span class="fb-sep">/</span>');
+        ).join('<span class="fb-sep">›</span>');
         fbEl('fb-crumbs').querySelectorAll('.fb-crumb').forEach(b =>
-            b.addEventListener('click', () => fbLoad(b.dataset.path)));
+            b.addEventListener('click', () => fbGo(b.dataset.path)));
+
+        const place = p => `<button type="button" class="fb-place${p.path === d.path ? ' on' : ''}" ` +
+            `data-path="${fbEscape(p.path)}" title="${fbEscape(p.path)}">${FB_ICON_DIR}` +
+            `<span>${fbEscape(p.name)}</span></button>`;
+        const places = d.places || [];
+        const known = new Set(places.map(p => p.path));
+        const recent = fbRecent.filter(p => !known.has(p)).slice(0, 5)
+            .map(p => ({ path: p, name: p.replace(/\/+$/, '').split('/').pop() || p }));
+        fbEl('fb-places').innerHTML =
+            `<div class="fb-side-head">Places</div>${places.map(place).join('')}` +
+            (recent.length ? `<div class="fb-side-head">Recent</div>${recent.map(place).join('')}` : '');
+        fbEl('fb-places').querySelectorAll('.fb-place').forEach(b =>
+            b.addEventListener('click', () => fbGo(b.dataset.path)));
 
         fbEl('fb-badge').hidden = d.inside;
         fbEl('fb-lock').hidden  = !d.outside_ok;
         fbEl('fb-up').disabled  = !d.parent;
+        fbEl('fb-back').disabled = !fb.back.length;
+        fbEl('fb-fwd').disabled  = !fb.fwd.length;
         // At the workspace root without a grant, "up" is the click that has
         // to be asked for. Say so on the button instead of after the fact.
-        fbEl('fb-up-glyph').textContent = (d.at_root && !d.outside_ok) ? '⇧' : '↑';
         fbEl('fb-up').classList.toggle('locked', d.at_root && !d.outside_ok);
 
-        const mode = fbMode();
+        fbEl('fb-cols').querySelectorAll('.fb-col').forEach(c => {
+            const on = c.dataset.sort === fb.sort.key;
+            c.classList.toggle('on', on);
+            c.dataset.dir = on ? (fb.sort.dir > 0 ? '▲' : '▼') : '';
+        });
+
         const seqOnly = fb.seq && fbEl('fb-seq').checked;
-        // Files still show while a folder is being picked — seeing what is in
-        // it is half of recognising it — but they are not selectable.
-        const pickFiles = fb.mode !== 'dir';
-        fb.visible = d.entries.filter(e => e.dir || !seqOnly || e.seq);
+        const needle = fbEl('fb-search').value.trim().toLowerCase();
+        fb.visible = fbSorted(d.entries.filter(e =>
+            (e.dir || !seqOnly || e.seq) && (!needle || e.name.toLowerCase().includes(needle))));
 
         if (!fb.visible.length) {
             const why = !d.entries.length ? 'this folder is empty'
+                : needle ? `nothing here matches “${fbEscape(needle)}”`
                 : seqOnly ? 'no sequence files here — untick the filter to see everything'
                 : 'nothing to show here';
             fbEl('fb-list').innerHTML = `<div class="fb-empty">${why}</div>`;
-        } else {
-            fbEl('fb-list').innerHTML = fb.visible.map((e, i) => e.dir
-                ? `<div class="fb-row dir" data-i="${i}">
-                       <span class="fb-ico">▸</span>
-                       <span class="fb-name">${fbEscape(e.name)}</span>
-                   </div>`
-                : `<div class="fb-row file${e.seq ? ' seq' : ''}${pickFiles ? '' : ' inert'}" data-i="${i}" data-path="${fbEscape(e.path)}">
-                       <span class="fb-ico">${e.seq ? '≡' : '·'}</span>
-                       <span class="fb-name">${fbEscape(e.name)}</span>
-                       <span class="fb-meta">${fbSize(e.size)}</span>
-                   </div>`
-            ).join('') + (d.truncated
-                ? `<div class="fb-empty">${d.truncated} more not shown — this folder is very large</div>`
-                : '');
-
-            fbEl('fb-list').querySelectorAll('.fb-row').forEach(row => {
-                const entry = fb.visible[row.dataset.i];
-                if (entry.dir) {
-                    row.addEventListener('click', () => fbLoad(entry.path));
-                } else if (pickFiles) {
-                    row.addEventListener('click', () => {
-                        const on = fb.selected.has(entry.path);
-                        // The field holds one path, so a click moves the
-                        // selection rather than adding to it.
-                        fb.selected.clear();
-                        if (!on) fb.selected.add(entry.path);
-                        fbSync();
-                    });
-                    // Picking one file is the common case, and asking for a
-                    // click and then a second click on "use" for it is a lot.
-                    row.addEventListener('dblclick', () => {
-                        fb.selected.clear();
-                        fb.selected.add(entry.path);
-                        fbUse();
-                    });
-                }
-            });
+            return;
         }
-        fbSync();
+        // Files still show while a folder is being picked — seeing what is in
+        // it is half of recognising it — but they are not selectable.
+        fbEl('fb-list').innerHTML = fb.visible.map((e, i) =>
+            `<div class="fb-row ${e.dir ? 'dir' : 'file'}${e.seq ? ' seq' : ''}${fbPickable(e) ? '' : ' inert'}"
+                  data-i="${i}" role="option">
+                 <span class="fb-ico">${e.dir ? FB_ICON_DIR : e.seq ? FB_ICON_SEQ : FB_ICON_FILE}</span>
+                 <span class="fb-name">${fbEscape(e.name)}</span>
+                 <span class="fb-meta size">${e.dir ? '—' : fbSize(e.size)}</span>
+                 <span class="fb-meta when">${fbWhen(e.mtime)}</span>
+             </div>`
+        ).join('') + (d.truncated
+            ? `<div class="fb-empty">${d.truncated} more not shown — this folder is very large</div>`
+            : '');
     }
 
+    // The one selection there is: the field holds one path.
+    function fbSelect(i) {
+        if (!fbPickable(fb.visible[i])) return;
+        fb.sel = i;
+        fbSync();
+        const row = fbEl('fb-list').querySelector(`.fb-row[data-i="${i}"]`);
+        if (row) row.scrollIntoView({ block: 'nearest' });
+    }
+
+    // A path the caller already had — the field's value, or the folder just
+    // left — selected if it is in this listing. By name too, since the
+    // field holds the resolved path and a listing shows the one walked.
+    function fbSelectPath(path) {
+        const clean = path.replace(/\/+$/, '');
+        const name = clean.split('/').pop();
+        let i = fb.visible.findIndex(e => e.path === clean);
+        if (i < 0) i = fb.visible.findIndex(e => e.name === name);
+        if (i >= 0) fbSelect(i);
+    }
+
+    const fbSelected = () => fb.sel >= 0 ? fb.visible[fb.sel] : null;
+
+    // What the primary button would take, said beside it, and the word on
+    // it — "Open" for a folder in a file dialog, since that is what it does.
     function fbSync() {
-        fbEl('fb-count').textContent = `${fb.selected.size} selected`;
-        fbEl('fb-use').disabled = fb.selected.size === 0;
-        fbEl('fb-list').querySelectorAll('.fb-row.file').forEach(row =>
-            row.classList.toggle('sel', fb.selected.has(row.dataset.path)));
+        fbEl('fb-list').querySelectorAll('.fb-row').forEach(row =>
+            row.classList.toggle('sel', +row.dataset.i === fb.sel));
+        const e = fbSelected(), use = fbEl('fb-use'), choice = fbEl('fb-choice');
+        if (fb.mode === 'file') {
+            use.textContent = 'Open';
+            use.disabled = !e;
+            choice.textContent = e && !e.dir ? e.name : '';
+        } else {
+            use.textContent = fb.action || 'Choose';
+            use.disabled = !fb.dir;
+            choice.textContent = e ? e.name
+                : fb.dir ? 'this folder: ' + fb.dir.crumbs[fb.dir.crumbs.length - 1].name : '';
+        }
+    }
+
+    function fbRemember(folder) {
+        const i = fbRecent.indexOf(folder);
+        if (i >= 0) fbRecent.splice(i, 1);
+        fbRecent.unshift(folder);
+        fbRecent.length = Math.min(fbRecent.length, 8);
     }
 
     // The server resolves what was picked, so a symlink or a relative crumb
@@ -1691,32 +2305,133 @@
             .catch(() => toast('could not use that selection', 'err'));
     }
 
+    // The primary button, Enter, and a double click on a file all land here.
     function fbUse() {
-        if (!fb.input || !fb.selected.size) return;
-        fbApply([...fb.selected][0], 'file');
-    }
-
-    // Picks the folder on screen, which is the one the crumbs name.
-    function fbUseDir() {
         if (!fb.dir) return;
+        const e = fbSelected();
+        if (fb.mode === 'file') {
+            if (!e) return;
+            if (e.dir) { fbGo(e.path); return; }
+            fbRemember(fb.dir.path);
+            fbApply(e.path, 'file');
+            return;
+        }
+        // A folder is chosen by selecting it, or by standing in it with
+        // nothing selected — the dialog's own two ways.
+        const path = e ? e.path : fb.dir.path;
+        fbRemember(e ? fb.dir.path : (fb.dir.parent || fb.dir.path));
         // The scan is handed the folder itself; it closes the browser once
         // the scan has answered, so a refusal leaves the user where they were.
-        if (fb.onPick) { fb.onPick(fb.dir.path); return; }
-        if (!fb.input) return;
-        fbApply(fb.dir.path, 'folder');
+        if (fb.onPick) { fb.onPick(path); return; }
+        if (fb.input) fbApply(path, e && !e.dir ? 'file' : 'folder');
     }
 
-    fbEl('fb-up').addEventListener('click', () => { if (fb.dir) fbLoad(fb.dir.parent); });
-    fbEl('fb-seq').addEventListener('change', () => { if (fb.dir) fbRender(); });
+    // Opens a folder; a file is taken, as a double click does.
+    function fbActivate(i) {
+        const e = fb.visible[i];
+        if (!fbPickable(e)) return;
+        if (e.dir) fbGo(e.path);
+        else { fb.sel = i; fbUse(); }
+    }
+
+    function fbUp() { if (fb.dir && fb.dir.parent) fbGo(fb.dir.parent, { select: fb.dir.path }); }
+
+    fbEl('fb-list').addEventListener('click', ev => {
+        const row = ev.target.closest('.fb-row');
+        if (row) fbSelect(+row.dataset.i);
+        else { fb.sel = -1; fbSync(); }   // clicking the blank below deselects
+    });
+    fbEl('fb-list').addEventListener('dblclick', ev => {
+        const row = ev.target.closest('.fb-row');
+        if (row) fbActivate(+row.dataset.i);
+    });
+    fbEl('fb-cols').addEventListener('click', ev => {
+        const col = ev.target.closest('.fb-col');
+        if (!col || !fb.dir) return;
+        const keep = fbSelected();
+        fb.sort = fb.sort.key === col.dataset.sort
+            ? { key: col.dataset.sort, dir: -fb.sort.dir }
+            : { key: col.dataset.sort, dir: col.dataset.sort === 'name' ? 1 : -1 };
+        fbRender();
+        fb.sel = keep ? fb.visible.indexOf(keep) : -1;
+        fbSync();
+    });
+
+    fbEl('fb-back').addEventListener('click', () => {
+        if (!fb.back.length || !fb.dir) return;
+        const from = fb.dir.path, to = fb.back.pop();
+        fbLoad(to, { select: from, done: () => fb.fwd.push(from) });
+    });
+    fbEl('fb-fwd').addEventListener('click', () => {
+        if (!fb.fwd.length || !fb.dir) return;
+        const from = fb.dir.path, to = fb.fwd.pop();
+        fbLoad(to, { done: () => fb.back.push(from) });
+    });
+    fbEl('fb-up').addEventListener('click', fbUp);
+
+    fbEl('fb-path').addEventListener('focus', e => e.target.select());
+    fbEl('fb-path').addEventListener('blur', fbPaintPath);
+    fbEl('fb-path').addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); fbGoTyped(); }
+        if (e.key === 'Escape') { e.stopPropagation(); e.target.blur(); fbEl('fb-list').focus(); }
+    });
+    fbEl('fb-search').addEventListener('input', () => {
+        if (!fb.dir) return;
+        const keep = fbSelected();
+        fbRender();
+        fb.sel = keep ? fb.visible.indexOf(keep) : -1;
+        fbSync();
+    });
+    fbEl('fb-search').addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); fbEl('fb-list').focus(); fbSelect(fb.visible.findIndex(fbPickable)); }
+        if (e.key === 'Enter') { e.preventDefault(); fbUse(); }
+    });
+    fbEl('fb-seq').addEventListener('change', () => { if (fb.dir) { fbRender(); fbSync(); } });
     fbEl('fb-use').addEventListener('click', fbUse);
-    fbEl('fb-use-dir').addEventListener('click', fbUseDir);
     fbEl('fb-cancel').addEventListener('click', closeBrowser);
     fbEl('fb-close').addEventListener('click', closeBrowser);
     fbEl('fb-overlay').addEventListener('click', e => {
         if (e.target === fbEl('fb-overlay')) closeBrowser();
     });
+
+    // The keyboard of a file dialog, while one is open and nobody is typing
+    // in its path or filter box.
     document.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && !fbEl('fb-overlay').hidden) closeBrowser();
+        if (fbEl('fb-overlay').hidden) return;
+        if (e.key === 'Escape') { closeBrowser(); return; }
+        if (e.target.closest && e.target.closest('input, textarea') || !fbEl('fb-perm').hidden) return;
+        const step = dir => {
+            let i = fb.sel;
+            do { i += dir; } while (i >= 0 && i < fb.visible.length && !fbPickable(fb.visible[i]));
+            if (i >= 0 && i < fb.visible.length) fbSelect(i);
+        };
+        const cmd = e.metaKey || e.ctrlKey;
+        if (cmd && e.key === 'ArrowUp')        { e.preventDefault(); fbUp(); }
+        else if (cmd && e.key === 'ArrowDown') { e.preventDefault(); if (fb.sel >= 0) fbActivate(fb.sel); }
+        else if (cmd && e.key.toLowerCase() === 'l' || e.key === '/' || e.key === '~') {
+            e.preventDefault();
+            const p = fbEl('fb-path');
+            p.focus();
+            if (!cmd) { p.value = e.key === '~' ? '~/' : '/'; }
+        }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); step(1); }
+        else if (e.key === 'ArrowUp')   { e.preventDefault(); step(fb.sel < 0 ? fb.visible.length : -1); }
+        else if (e.key === 'ArrowRight' && fbSelected() && fbSelected().dir) { e.preventDefault(); fbGo(fbSelected().path); }
+        else if (e.key === 'ArrowLeft' || e.key === 'Backspace') { e.preventDefault(); fbUp(); }
+        else if (e.key === 'Enter') {
+            if (e.target.tagName === 'BUTTON' && e.target.closest('.fb-modal') && e.target !== fbEl('fb-use')) return;
+            e.preventDefault();
+            fbUse();
+        }
+        else if (e.key.length === 1 && !cmd && !e.altKey && /\S/.test(e.key)) {
+            // Typing a name jumps to it, as in Finder: letters typed close
+            // together are one name, a pause starts a new one.
+            const now = Date.now();
+            fb.typed = (now - fb.typedAt < 800 ? fb.typed : '') + e.key.toLowerCase();
+            fb.typedAt = now;
+            const i = fb.visible.findIndex(x => fbPickable(x) && x.name.toLowerCase().startsWith(fb.typed));
+            if (i >= 0) fbSelect(i);
+        }
     });
 
     fbEl('fb-perm-allow').addEventListener('click', () => {
@@ -1725,7 +2440,7 @@
             .then(r => r.json())
             .then(() => {
                 fbEl('fb-perm').hidden = true;
-                fbLoad(target);
+                fbGo(target);
                 toast('browsing outside the workspace allowed for this session');
             })
             .catch(() => toast('could not grant access', 'err'));
@@ -1734,12 +2449,13 @@
     fbEl('fb-perm-cancel').addEventListener('click', () => {
         fbEl('fb-perm').hidden = true;
         fb.pending = null;
+        fbPaintPath();
     });
 
     fbEl('fb-lock').addEventListener('click', () => {
         fetch('/browse_lock_workspace', { method: 'POST' })
             .then(r => r.json())
-            .then(data => { fbLoad(data.root); toast('locked back to the workspace'); })
+            .then(data => { fbGo(data.root); toast('locked back to the workspace'); })
             .catch(() => toast('could not lock the browser', 'err'));
     });
 
@@ -1804,24 +2520,26 @@
         btn.disabled = v.installed || busy || !v.can_install;
         btn.textContent = v.installed ? 'installed' : busy ? 'installing…' : 'install databases';
         btn.classList.toggle('db-installed', !!v.installed);
+        // No button for a pipeline that reads nothing in the bundle.
+        btn.hidden = !v.offers_bundle;
 
+        // Done when nothing this run reads is missing: a database whose step
+        // the form, as it stands, skips is no reason to wait. Read off the
+        // form rather than the last save, so unticking a step beside its
+        // database greens the step at once — the same evaluation as the chip.
         const step = dbEl('db-step');
-        step.classList.toggle('done', !!v.installed);
+        const done = !!v.chosen && dbRows(v).every(db => db.present || !dbStep(db).needed);
+        step.classList.toggle('done', done);
+        // The configuration comes after the databases: not saveable until
+        // they are green. The server refuses it too (NO_DATABASES). Dimmed
+        // rather than disabled, because pressing it is how the user is
+        // taken back to what is in the way (see the form's submit).
+        const save = dbEl('config-save-btn');
+        save.classList.toggle('blocked', !done);
+        save.setAttribute('aria-disabled', done ? 'false' : 'true');
 
-        const note = dbEl('db-note');
-        const holding = v.holding || [];
-        note.hidden = holding.length === 0;
-        if (holding.length) {
-            // Named and nothing more. The row beneath already says missing,
-            // the button already offers to fetch it, and the run button is
-            // already dark — a sentence explaining all three says nothing the
-            // card is not showing.
-            const list = holding.length > 1
-                ? holding.slice(0, -1).join(', ') + ' and ' + holding[holding.length - 1]
-                : holding[0];
-            dbEl('db-note-text').textContent = `${list} not found`;
-        }
-
+        // No line above the rows saying what is missing: each row's own
+        // "missing" chip already says it, beside the step it is for.
         dbEl('db-list').innerHTML = dbRows(v).map(dbRow).join('');
         // Where they land is timon's business, not the user's: they are found
         // by timon and asked for by no pipeline, so a path here is a fact
@@ -1829,19 +2547,66 @@
         // missing, which is the one case where it matters.
         const foot = dbEl('db-foot');
         // Nothing left to say once everything is there.
-        foot.textContent = v.installed
+        foot.textContent = dbRows(v).every(db => db.present)
             ? ''
-            : 'A download keeps going only while timon is open.';
+            : 'Downloads stop if timon quits.';
         foot.hidden = !foot.textContent;
     }
 
+    // Where the database's step stands in the form as it is now, not as it
+    // was last saved: the condition is the server's (model/params.py), only
+    // its evaluation is here, as for the form's own fields. Without the form
+    // (no workflow yet) the server's answer stands.
+    function dbStep(db) {
+        const area = document.getElementById('params-area');
+        if (!db.condition || !area || !area.querySelector('[data-param]'))
+            return { needed: db.needed !== false };
+        const vals = paramValues();
+        const off  = inactiveParams(vals);
+        const holds = ([k, w]) => !off.has(k) && paramMatches(vals[k], w);
+        const needed = Object.entries(db.condition).every(holds);
+        const t = db.toggle;
+        const input = t && area.querySelector(`[name="${t.param}"]`);
+        if (!input) return { needed };
+        // Another box ("only QC") already turns the step off: this one
+        // cannot bring it back, so it is greyed rather than lying.
+        const others = Object.entries(db.condition).filter(([k]) => k !== t.param).every(holds);
+        const locked = document.getElementById('config-form').classList.contains('form-locked');
+        return {
+            needed,
+            box: { checked: input.checked === t.on && !off.has(t.param),
+                   disabled: locked || !others || off.has(t.param) },
+        };
+    }
+
+    // Ticks the form's own box: the form is still what is saved and run.
+    function dbToggle(key, checked) {
+        const db = dbRows(dbView).find(d => d.key === key);
+        const input = db && document.querySelector(`#params-area [name="${db.toggle.param}"]`);
+        if (!input) return;
+        input.checked = db.toggle.on ? checked : !checked;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
     function dbRow(db) {
+        const step = dbStep(db);
         const chip = db.present ? '<span class="db-chip ok">installed</span>'
                    : db.download && db.download.running ? '<span class="db-chip">downloading</span>'
+                   // Absent is "missing" either way. Amber only while the
+                   // form, as it stands, reads it, since that is what holds the run.
+                   : !step.needed ? '<span class="db-chip">missing</span>'
                    : '<span class="db-chip bad">missing</span>';
         const size = db.size ? `<span class="db-size">${fbEscape(db.size)}</span>` : '';
         // A database outside the bundle (GTDB-Tk) is fetched on its own,
-        // and only offered because this run reads it.
+        // offered because this pipeline can read it.
+        // The step this database is read by, switched on and off right here.
+        const toggle = !step.box ? '' :
+            `<label class="db-step${!db.present && step.needed ? ' warn' : ''}">
+                 <input type="checkbox" ${step.box.checked ? 'checked' : ''}
+                        ${step.box.disabled ? 'disabled' : ''}
+                        onchange="dbToggle('${db.key}', this.checked)">
+                 ${fbEscape(db.used_for || db.toggle.param)}
+             </label>`;
         const own = dbView.bundle.some(d => d.key === db.key) ? '' :
             `<button type="button" class="btn btn-primary db-row-btn"
                      onclick="dbInstall('${db.key}')"
@@ -1849,8 +2614,9 @@
         return `<div class="db-row" data-db="${fbEscape(db.key)}">
                     <div class="db-row-head">
                         <span class="db-name">${fbEscape(db.label)}</span>
-                        ${size}${chip}${own}
+                        ${size}${chip}${toggle}${own}
                     </div>
+                    ${step.box || !db.used_for ? '' : `<div class="db-hint">for ${fbEscape(db.used_for)}</div>`}
                     <!-- No path: where a database lives is timon's business.
                          It is found by timon, named by no pipeline and asked
                          for in no form, so the folder it sits in is a fact
@@ -1867,7 +2633,7 @@
         if (db.present) return '';
         const about = db.description ? `<div class="db-hint">${fbEscape(db.description)}</div>` : '';
         const why = db.reason
-            ? `<div class="db-hint">${fbEscape(db.reason)}. Or launch timon with <code>${fbEscape(db.env)}=&lt;path&gt;</code> to use a copy you already have.</div>`
+            ? `<div class="db-hint">${fbEscape(db.reason)}. Or set <code>${fbEscape(db.env)}=&lt;path&gt;</code> to use your own copy.</div>`
             : '';
         return about + dbPick(db) + why;
     }
@@ -1976,7 +2742,10 @@
 
     // The first paint already carries the answer, so the card is right
     // before anything has been asked of the server.
+    // From here the form may repaint the card: dbView and its helpers exist.
+    window.dbReady = true;
     dbApply(dbView);
+    checkMounts();
 
     // ── 5. Run, stop, and watching one that is already going ────
     // A run is a process on the machine, not something this page holds
@@ -2023,7 +2792,7 @@
         btn.classList.add('running');
         btn.disabled = true;
         setRunBtnState('⟳', 'running', 'Workflow running');
-        termState(run && !run.mine ? '● running · started elsewhere' : '● running',
+        termState(run && !run.mine ? '● running · picked up after a restart' : '● running',
                   'var(--color-amber)');
     }
 
@@ -2107,6 +2876,24 @@
     // server's answer, never something this page remembers across one.
     socket.on('connect', function() { socket.emit('attach', {}); });
 
+    // ── fresh start ─────────────────────────────────────────────────────
+    // The server stops everything, says each step in the console, and tells
+    // every open page to reload once it is done.
+    document.getElementById('fresh-btn').addEventListener('click', () => {
+        const ok = confirm(
+            'Reset?\n\n' +
+            'Stops every run and quick test of this workspace, removes the ' +
+            'containers they left behind, cancels downloads and clears the ' +
+            'form. Results already written are kept, and a stopped run can be ' +
+            'continued later.\n\ntimon itself keeps running; the page reloads.');
+        if (!ok) return;
+        const btn = document.getElementById('fresh-btn');
+        btn.disabled = true;
+        btn.querySelector('.fresh-label').textContent = 'stopping…';
+        socket.emit('fresh_start');
+    });
+    socket.on('fresh_done', () => setTimeout(() => location.reload(), 600));
+
     // Named rather than inline: the quick test below launches the same way,
     // so the two share one lock, one console and one stop button.
     function startRun() {
@@ -2127,6 +2914,42 @@
     // reply that can change the pipeline.
     function setCanTest(can) {
         document.getElementById('test-btn').style.display = can ? 'inline-flex' : 'none';
+    }
+
+    // Whether a container can read the workspace is asked once the page is
+    // up, not before it: the answer can take as long as finding a macOS
+    // permission dialog does, and the tile says so while it waits.
+    function paintContainer(view) {
+        const tile = document.getElementById('container-tile');
+        tile.title = view.detail;
+        tile.querySelector('.pulse-dot').className = 'pulse-dot ' + (view.ok ? 'ok' : 'bad');
+        tile.querySelector('.kpi-value').textContent = view.label;
+    }
+
+    function checkMounts() {
+        const tile = document.getElementById('container-tile');
+        if (!tile || !tile.dataset.check) return;
+        const before = { ok: true, label: tile.querySelector('.kpi-value').textContent,
+                         detail: tile.title };
+        const checking = JSON.parse(tile.dataset.check);
+        delete tile.dataset.check;
+        // Only once it is slow: a check that answers in a second should not
+        // make the tile flicker.
+        const slow = setTimeout(() => paintContainer({ ok: true, ...checking }), 1500);
+        fetch('/container/mounts', { method: 'POST' })
+            .then(r => r.json())
+            .then(data => {
+                clearTimeout(slow);
+                paintContainer(data.container);
+                document.getElementById('setup-slot').innerHTML = data.setup_html;
+                // A run already going keeps its lock; only an idle page is
+                // told it can, or cannot, start.
+                if (!document.querySelector('.shell').classList.contains('app-locked')) {
+                    setRunReady(data.can_start);
+                    setCanTest(data.can_test);
+                }
+            })
+            .catch(() => { clearTimeout(slow); paintContainer(before); });
     }
 
     function startTest() {
@@ -2374,10 +3197,13 @@
         document.getElementById('pipe-rev').textContent = data.revision || '';
         document.getElementById('pipe-dot').classList.add('active');
         document.getElementById('workflow-step').classList.add('done');
+        document.querySelector('.shell').classList.remove('no-pipeline');
         setCanTest(data.can_test);
 
         activeCols = data.columns;
         activePathCols = data.path_columns;
+        activeColHelp = data.column_help || {};
+        activeRequired = data.required_columns || [];
         setParams(data.params_html);
         rebuildTable(data.columns, data.samples);
         document.getElementById('exp-id').value = data.id;
@@ -2415,14 +3241,31 @@
             box.checked = true;
             return;
         }
-        const what = `${restart.id} — ${restart.status.label} ${restart.since}`;
-        document.getElementById('restart-text').textContent = restart.can_resume
-            ? `${what}. Running continues it into the same folder.`
-            : `${what}. Running starts it over in the same folder.`;
+        // Said as what is there and then what pressing run will do to it:
+        // a status alone ("failed just now") leaves the user to work out
+        // that their identifier is the reason the note is there at all.
+        document.getElementById('restart-text').textContent =
+            `A run named “${restart.id}” already exists — it ${restart.status.label} ${restart.since}.`;
         wrap.hidden = !restart.can_resume;
         box.checked = restart.can_resume ? restart.on : true;
+        restartHint(restart.can_resume);
         note.hidden = false;
     }
+
+    // What run will do, following the box as it is ticked: picking up where
+    // the run stopped, or starting over on top of what it wrote.
+    let restartResumable = false;
+    function restartHint(canResume) {
+        restartResumable = canResume;
+        const keep = ' To keep it as it is, choose another run identifier.';
+        document.getElementById('restart-hint').textContent =
+            !canResume ? 'Its saved progress is gone, so running starts over from the first '
+                         + 'step and writes over its results.' + keep
+          : document.getElementById('resume').checked
+                       ? 'Running picks up where it stopped, in the same results folder.'
+                       : 'Running starts over from the first step and writes over its results.' + keep;
+    }
+    document.getElementById('resume').addEventListener('change', () => restartHint(restartResumable));
 
     // ── Results browser ─────────────────────────────────────────
     // Same shape as the file browser above, and deliberately less: there is

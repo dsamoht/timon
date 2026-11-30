@@ -153,10 +153,19 @@ def _report_setup() -> None:
     """
     from timon.app import model, presenters
 
-    setup = presenters.setup_steps(presenters.engine_view(model.engine()),
-                                   presenters.container_view(model.container()))
+    engine_tile = presenters.engine_view(model.engine())
+    container = model.container()
+    _print_setup(presenters.setup_steps(engine_tile, presenters.container_view(container)))
+    # Asked here as well as by the page: it is what puts macOS's question
+    # about the folder on screen while someone is still at the terminal.
+    if container.mounts_unchecked:
+        tile = presenters.container_view(model.check_mounts())
+        _print_setup([{"label": tile["label"], "fix": tile["fix"]}] if tile["fix"] else [])
+
+
+def _print_setup(setup: list[dict]) -> None:
     for item in setup:
-        print(f"timon: {item['label']} — runs are disabled until it is", file=sys.stderr)
+        print(f"timon: {item['label']} — runs are disabled until it is fixed", file=sys.stderr)
         for step in item["fix"]:
             line = " ".join(part for part in (step["text"], step["href"]) if part)
             print(f"       {line}", file=sys.stderr)

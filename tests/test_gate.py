@@ -34,10 +34,14 @@ def test_a_request_without_the_token_is_refused(gated):
 
 def test_a_form_posted_from_elsewhere_changes_nothing(gated):
     """What a cross-site form looks like: no cookie, since it is SameSite."""
-    with gated.test_client() as client:
-        response = client.post("/browse_allow_outside")
-    assert response.status_code == 403
-    assert model.ACCESS.granted() is False
+    model.ACCESS.lock()
+    try:
+        with gated.test_client() as client:
+            response = client.post("/browse_allow_outside")
+        assert response.status_code == 403
+        assert model.ACCESS.granted() is False
+    finally:
+        model.ACCESS.allow_outside()
 
 
 def test_the_link_timon_opens_sets_the_cookie_and_drops_the_token(gated):

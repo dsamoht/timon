@@ -443,3 +443,104 @@ def test_stopping_with_no_database_named_stops_every_one_arriving(declare, serve
 
     assert downloads.cancel() is True
     assert going._cancel.is_set()
+
+
+# ── a database built in a container ──────────────────────────────────────────
+#
+# No container is started. A short python program stands in for the engine,
+# as one stands in for nextflow elsewhere: it finds the folder it was asked to
+# bind and writes into it what the real tool would, which is all the promise
+# around a build — nothing in place until it is whole — needs to be tested.
+
+FAKE_ENGINE = r'''#!/usr/bin/env python3
+import os, sys, time
+args = sys.argv[1:]
+host = next(a.split(":")[0] for a in args if a.endswith(":/timon-db"))
+mode = os.environ.get("FAKE_BUILD", "ok")
+if mode == "fail":
+    print("download failed: no route to host", flush=True)
+    sys.exit(3)
+if mode == "slow":
+    time.sleep(30)
+if mode != "empty":
+    os.makedirs(os.path.join(host, "out", "pfam"), exist_ok=True)
+    with open(os.path.join(host, "out", "pfam", "Pfam-A.hmm"), "w") as out:
+        out.write("HMMER3\n" * 100)
+'''
+
+
+@pytest.fixture
+def builder(monkeypatch, tmp_path):
+    """Declare a built database and an engine to build it with."""
+    from timon.app.model.nextflow import Container
+    exe = tmp_path / "bin" / "docker"
+    exe.parent.mkdir()
+    exe.write_text(FAKE_ENGINE)
+    exe.chmod(0o755)
+    engine = Container(profile="docker", binary="docker", path=str(exe), daemon=True)
+    monkeypatch.setattr(downloads, "_engine", lambda: engine)
+    monkeypatch.setattr(downloads, "BUILD_POLL", 0.05)
+    monkeypatch.setitem(downloads.DB_SOURCES, "antismash_db", {
+        "label": "antiSMASH databases", "size": "several GB",
+        "image": "example.org/antismash:1.0", "md5": None,
+        "command": ["download-antismash-databases", "--database-dir", "{out}"],
+        "install_as": "antismash_db_8.0.1"})
+
+    def set_mode(mode="ok", **engine_over):
+        monkeypatch.setenv("FAKE_BUILD", mode)
+        if engine_over:
+            from dataclasses import replace
+            monkeypatch.setattr(downloads, "_engine", lambda: replace(engine, **engine_over))
+    set_mode()
+    return set_mode
+
+
+def test_a_built_database_lands_whole_where_timon_looks(builder, db_root):
+    download = run("antismash_db")
+    assert download.state == downloads.DONE, download.error
+    assert (db_root / "antismash_db_8.0.1" / "pfam" / "Pfam-A.hmm").is_file()
+    assert paths.REFERENCE_DATA["antismash_db"].present()
+    assert download.done > 0
+    assert sorted(p.name for p in db_root.iterdir()) == ["antismash_db_8.0.1"]
+
+
+def test_the_build_runs_the_declared_command_in_the_declared_image(builder, tmp_path):
+    src = downloads.source("antismash_db")
+    command = downloads.Download(src)._build_command(tmp_path / "staging", "timon-db-x")
+    assert "example.org/antismash:1.0" in command
+    assert f"{tmp_path / 'staging'}:/timon-db" in command
+    assert "download-antismash-databases --database-dir /timon-db/out" in command[-1]
+
+
+def test_a_build_that_fails_says_why_and_leaves_nothing(builder, db_root):
+    builder("fail")
+    download = run("antismash_db")
+    assert download.state == downloads.FAILED
+    assert "exited with 3" in download.error and "no route to host" in download.error
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+def test_a_build_that_writes_nothing_is_not_a_database(builder, db_root):
+    builder("empty")
+    download = run("antismash_db")
+    assert download.state == downloads.FAILED
+    assert not paths.REFERENCE_DATA["antismash_db"].present()
+
+
+def test_a_stopped_build_installs_nothing(builder, db_root):
+    builder("slow")
+    download = downloads.start("antismash_db")
+    download.cancel()
+    download.wait(30)
+    assert download.state == downloads.CANCELLED
+    assert not db_root.exists() or list(db_root.iterdir()) == []
+
+
+@pytest.mark.parametrize("engine, said", [
+    ({"profile": "conda"}, "built in a container"),
+    ({"path": ""}, "docker is not installed"),
+    ({"daemon": False}, "docker is not running"),
+])
+def test_a_build_with_no_engine_to_run_it_is_refused_up_front(builder, engine, said):
+    builder("ok", **engine)
+    assert said in downloads.refusal("antismash_db")

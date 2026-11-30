@@ -4,7 +4,9 @@ A scan is a starting point for the sample sheet, not an answer: it guesses a
 sample name from how the files are laid out, and the user corrects it.
 """
 
+import csv
 import gzip
+import io
 import os
 import re
 from collections import defaultdict
@@ -17,6 +19,61 @@ GZIP_MAGIC = b'\x1f\x8b'
 
 class Unreadable(Exception):
     """A file that is there and cannot be read as what its name says."""
+
+
+class BadSheet(ValueError):
+    """An imported sample sheet timon cannot take rows from; says why."""
+
+
+# A sample sheet is a few kilobytes. These only stop a file dropped by
+# mistake (a FastQ, a genome) from being read into memory and drawn as rows.
+MAX_SHEET_BYTES = 2_000_000
+MAX_SHEET_ROWS = 5_000
+
+
+def read_sheet(data: bytes, columns: list[str]) -> tuple[list[dict], list[str]]:
+    """The rows of a sample sheet someone already has, under the pipeline's
+    own column names, and the columns of theirs that it does not read.
+
+    Matched by header, case aside, so a sheet written for the pipeline by
+    hand or by another tool comes in whatever order its columns are in; a
+    column the pipeline does not read is reported rather than refused, and
+    one it reads that the sheet lacks is left empty for the user to fill.
+    Comma- or tab-separated. Nothing is checked here beyond that: the rows
+    go to the table, and the save judges them like any typed in.
+    """
+    if len(data) > MAX_SHEET_BYTES:
+        raise BadSheet("that file is too large to be a sample sheet")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise BadSheet("that file is not a text sample sheet (CSV or TSV)") from None
+    first = text.split("\n", 1)[0]
+    delimiter = "\t" if "\t" in first and "," not in first else ","
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    header = [name.strip() for name in next(reader, [])]
+    if not any(header):
+        raise BadSheet("the sample sheet is empty")
+
+    position = {name.lower(): i for i, name in reversed(list(enumerate(header))) if name}
+    matched = {c: position[c.lower()] for c in columns if c.lower() in position}
+    if not matched:
+        raise BadSheet("none of its columns is one this workflow reads: "
+                       + ", ".join(columns))
+
+    rows = []
+    for record in reader:
+        if not any(cell.strip() for cell in record):
+            continue
+        if len(rows) == MAX_SHEET_ROWS:
+            raise BadSheet(f"more than {MAX_SHEET_ROWS} samples in one sheet")
+        rows.append({c: record[matched[c]].strip()
+                     if c in matched and matched[c] < len(record) else ""
+                     for c in columns})
+    if not rows:
+        raise BadSheet("the sample sheet has a header but no samples")
+    known = {c.lower() for c in columns}
+    return rows, [name for name in header if name and name.lower() not in known]
 
 
 def holds_data(path: str) -> bool:

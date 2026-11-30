@@ -25,9 +25,18 @@ from . import params as P
 from . import validation
 from .history import RunUnavailable
 from .nextflow import WorkflowError, build_test_command, can_resume
-from .samples import detect_samples_files
+from .samples import BadSheet, detect_samples_files, read_sheet
 
-DEFAULT_PIPELINE = "roshab-cli"
+# No pipeline is chosen for the user: a fresh page asks for one, and until
+# it is answered there is no form, no sheet and no database to describe.
+# NO_PIPELINE is what the questions are asked of meanwhile — a pipeline with
+# nothing in it, so every answer is the empty one rather than a special case.
+NO_PIPELINE: dict = {"name": "", "pipeline": "", "columns": [], "file_column": None,
+                     "params": [], "profiles": [], "reference_data": []}
+
+# What anything that needs a pipeline is answered with before there is one.
+NO_WORKFLOW = "choose a workflow first"
+NO_DATABASES = "install the databases this run reads first"
 
 # What every change to a pinned run is answered with. One sentence for all of
 # them, because it is one rule: nothing about a reopened run moves until the
@@ -38,8 +47,8 @@ PINNED = "this run is reopened exactly as it ran — edit it to change anything"
 def selectable_pipelines() -> dict:
     """The pipelines a user may pick, in the order they are declared.
 
-    One is written down here before it can be run — isolate-wf has no
-    published repository yet — and until then it is left out rather than
+    One may be written down here before it can be run — a pipeline with no
+    published release yet — and until then it is left out rather than
     shown as a card whose only answer is a refusal. Asked in the model so
     that the card that is not offered and the switch that is refused are the
     same rule.
@@ -60,7 +69,7 @@ class Experiment:
         self._discard_samplesheet()
         self.exp_id = ""
         self.samplesheet = ""
-        self.pipeline_id = DEFAULT_PIPELINE
+        self.pipeline_id = ""
         self.profile = Config.PROFILE
         # Two folders, and they are not the same one. The input folder is
         # where a scan looks for reads and nothing of timon's is ever written;
@@ -90,7 +99,12 @@ class Experiment:
 
     @property
     def pipeline(self) -> dict:
-        return PIPELINES[self.pipeline_id]
+        return PIPELINES.get(self.pipeline_id, NO_PIPELINE)
+
+    @property
+    def chosen(self) -> bool:
+        """Whether a workflow has been picked at all."""
+        return self.pipeline_id in PIPELINES
 
     @property
     def n_samples(self) -> int:
@@ -162,13 +176,27 @@ class Experiment:
         # — which is what makes installing them the first thing to do.
         return self.pinned or not self.missing_databases()
 
-    def needed_databases(self) -> list[str]:
+    def declared_databases(self) -> list[str]:
+        """Every database this pipeline can read, whichever steps a run takes.
+
+        Wider than needed_databases(): GTDB-Tk is one a run of isolate-wf asks
+        for only by ticking a box, and the card has to offer it before then,
+        or a user deciding whether to classify cannot see what it would cost.
+        A database no step of this pipeline reads is not in it at all.
+        """
+        return [key for key in self.pipeline.get("reference_data", [])
+                if key in REFERENCE_DATA]
+
+    def needed_databases(self, values: dict | None = None) -> list[str]:
         """Every database this configuration reads, whether it is there or not.
 
         A database belonging to a step this run skips is not in the list at
-        all — it is not read, so it cannot be missing.
+        all — it is not read, so it cannot be missing. Answered against
+        ``values`` when a form is being judged, as ``active_fields`` is: the
+        box that skips the step is in the form being saved.
         """
-        inactive = P.inactive_ids(self.pipeline, self.params)
+        inactive = P.inactive_ids(self.pipeline,
+                                  values if values is not None else self.params)
         return [key for key in self.pipeline.get("reference_data", [])
                 if key in REFERENCE_DATA and key not in inactive]
 
@@ -185,7 +213,7 @@ class Experiment:
         return {key: str(recorded.get(key) or REFERENCE_DATA[key].locate())
                 for key in self.needed_databases()}
 
-    def missing_databases(self) -> list[str]:
+    def missing_databases(self, values: dict | None = None) -> list[str]:
         """Those of them timon cannot find on disk right now.
 
         The one answer to "does this machine have what this run reads": the
@@ -201,8 +229,14 @@ class Experiment:
         if self.pinned:
             return [key for key, path in self.database_paths().items()
                     if not os.path.exists(path)]
-        return [key for key in self.needed_databases()
+        return [key for key in self.needed_databases(values)
                 if not REFERENCE_DATA[key].present()]
+
+    def databases_done(self, values: dict | None = None) -> bool:
+        """The databases step: a workflow is chosen and nothing it reads is
+        missing. Never before a choice — nothing missing is not the same as
+        finished. What gates saving the configuration, and what greens it."""
+        return self.chosen and not self.missing_databases(values)
 
     # ── what is going right now ─────────────────────────────────────────────
 
@@ -370,9 +404,22 @@ class Experiment:
         """
         if self.pinned:
             return [PINNED]
+        if not self.chosen:
+            return [NO_WORKFLOW]
+        # Before the form is judged: the configuration comes after the
+        # databases, and saving one for a run that cannot start would read
+        # as the step being finished.
+        if not self.databases_done(values):
+            return [NO_DATABASES]
         pipe = self.pipeline
         fields = self.active_fields(values)
         errors = validation.validate_configuration(pipe, exp_id, values, fields)
+        # The sheet saved before is held to this configuration too: some of
+        # what a pipeline asks of its rows depends on the parameters (mag-ont
+        # maps the whole run with one read type under `all`), and a sheet
+        # that was fine under the last configuration is not under this one.
+        if self.samplesheet:
+            errors += validation.sheet_errors(self.samples, pipe, values)
         if errors:
             return errors
 
@@ -413,6 +460,8 @@ class Experiment:
         """
         if self.pinned:
             return [dict(row) for row in self.samples]
+        if not self.chosen:
+            return []
         pipe = self.pipeline
         # A folder is one value only to a pipeline that gathers one; to the
         # rest, a chunked sample is a list the save says to concatenate.
@@ -428,6 +477,22 @@ class Experiment:
         self.samples = rows
         return rows
 
+    def import_sheet(self, data: bytes) -> tuple[list[dict], list[str]]:
+        """Rows from a sample sheet the user already has, and the columns of
+        it this pipeline does not read (samples.read_sheet).
+
+        A scan by another name: held as the current samples so a reload shows
+        them, never written until saved, and a pinned run keeps its own.
+        Raises samples.BadSheet with what is wrong with the file.
+        """
+        if self.pinned:
+            return [dict(row) for row in self.samples], []
+        if not self.chosen:
+            raise BadSheet(NO_WORKFLOW)
+        rows, ignored = read_sheet(data, self.pipeline["columns"])
+        self.samples = rows
+        return rows, ignored
+
     def set_samples(self, rows: list[dict]) -> list[str]:
         """Validate a sample sheet and, if it holds, write it for nextflow.
 
@@ -438,9 +503,11 @@ class Experiment:
         """
         if self.pinned:
             return [PINNED]
+        if not self.chosen:
+            return [NO_WORKFLOW]
         rows = [{col: str(row.get(col, "")).strip() for col in self.pipeline["columns"]}
                 for row in rows]
-        errors = validation.validate_samples(rows, self.pipeline)
+        errors = validation.validate_samples(rows, self.pipeline, self.params)
         if errors:
             return errors
         self._write_samplesheet(rows)

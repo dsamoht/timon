@@ -33,11 +33,19 @@ from typing import Callable, Iterable
 KRAKEN_DB_NAMES = ("k2_pluspf_16_GB_20260626", "k2_pluspf_08_GB_20260626")
 GTDBTK_DB_NAMES  = ("gtdbtk_data",)
 GENOMES_DB_NAMES = ("cyanobacteriota_ncbi_dRep_n220",)
+# Versioned like a dated Kraken2 build: a newer geNomad database is a new
+# directory beside this one, never a silent change under the same name.
+GENOMAD_DB_NAMES = ("genomad_db_v1.9",)
+# Named for the antiSMASH release that builds and reads it: antiSMASH checks
+# its databases against its own version, so a newer one is a new directory.
+ANTISMASH_DB_NAMES = ("antismash_db_8.0.1",)
 
 # The variables that name each one outright, wherever it is.
 KRAKEN_DB_ENV  = "KRAKEN_DB"
 GTDBTK_DB_ENV  = "GTDBTK_DB"
 GENOMES_DB_ENV = "TIMON_GENOMES_DB"
+GENOMAD_DB_ENV = "GENOMAD_DB"
+ANTISMASH_DB_ENV = "ANTISMASH_DB"
 
 
 def db_root() -> Path:
@@ -115,6 +123,22 @@ def genomes_db() -> Path:
     return _named_or_installed(GENOMES_DB_ENV, GENOMES_DB_NAMES)
 
 
+def genomad_db() -> Path:
+    """geNomad's database, the directory ``genomad download-database`` makes.
+
+    geNomad reads it only as a directory, and checks at startup that its
+    version is one the installed geNomad accepts.
+    """
+    return _named_or_installed(GENOMAD_DB_ENV, GENOMAD_DB_NAMES)
+
+
+def antismash_db() -> Path:
+    """antiSMASH's databases, the directory ``download-antismash-databases``
+    makes. The pipeline also takes a tarball of one, but timon builds a
+    directory, so that is what is looked for."""
+    return _named_or_installed(ANTISMASH_DB_ENV, ANTISMASH_DB_NAMES)
+
+
 @dataclass(frozen=True)
 class ReferenceData:
     """One piece of timon's own reference data: where it is and what it is."""
@@ -165,6 +189,12 @@ REFERENCE_DATA = {
                                 GTDBTK_DB_ENV, GTDBTK_DB_NAMES),
     "genomes_db": ReferenceData(genomes_db, "any", "genome database",
                                 GENOMES_DB_ENV, GENOMES_DB_NAMES),
+    "genomad_db": ReferenceData(genomad_db, "dir", "geNomad database",
+                                GENOMAD_DB_ENV, GENOMAD_DB_NAMES),
+    # "any", as the pipeline's own schema has it (format: path): a site's
+    # shared copy may be the tarball.
+    "antismash_db": ReferenceData(antismash_db, "any", "antiSMASH databases",
+                                  ANTISMASH_DB_ENV, ANTISMASH_DB_NAMES),
 }
 
 

@@ -226,3 +226,9 @@ def test_the_tail_starts_at_the_attempt_it_is_given(tmp_path):
         handle.write(b"this attempt\n")
     out = "".join(live.Tail(log, start=start).chunks(lambda: False, poll=0, settle=0))
     assert out == "this attempt\n"
+
+
+def test_the_banner_tells_the_console_the_width_the_run_was_drawn_for():
+    text = live.banner(["nextflow", "run", "x"], 120).decode()
+    assert text.endswith("\x1b[8;;120t")
+    assert "nextflow run x" in text

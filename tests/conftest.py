@@ -62,7 +62,7 @@ def clean_environment(monkeypatch, tmp_path):
     # test's download would otherwise be the next one's "already going".
     monkeypatch.setattr(downloads, "DOWNLOADS", {})
     for name in (paths.GENOMES_DB_ENV, "TIMON_NEXTFLOW",
-                 "TIMON_PROFILE", "KRAKEN_DB", "GTDBTK_DB", "INPUT_DIR",
+                 "TIMON_PROFILE", "KRAKEN_DB", "GTDBTK_DB", "GENOMAD_DB", "INPUT_DIR",
                  "OUTPUT_DIR",
                  "TIMON_MAX_CPUS", "TIMON_MAX_MEMORY", "TIMON_MAX_TIME"):
         monkeypatch.delenv(name, raising=False)
@@ -88,6 +88,10 @@ def installed_engines(monkeypatch):
         profile=profile or "docker", binary="docker",
         path="/usr/bin/docker", version="Docker version 27.3.1",
         daemon=True))
+    # Folder access is asked of a real container, so it is the suite's fact
+    # too: answered as not needing asking, the way an engine with no daemon is.
+    monkeypatch.setattr(model, "check_mounts",
+                        lambda profile="", **kw: model.container(profile))
 
 
 @pytest.fixture
@@ -109,9 +113,13 @@ def experiment(workspace):
     """A run of timon's own, on a machine with no databases installed.
 
     That much is clean_environment's doing; the ones a test needs it installs
-    with ``installed``.
+    with ``installed``. roshab-cli is picked the way the page picks it, since
+    a fresh Experiment has no workflow until someone chooses one; a test of
+    that state makes its own.
     """
-    return Experiment()
+    experiment = Experiment()
+    assert experiment.set_pipeline("roshab-cli")
+    return experiment
 
 
 @pytest.fixture
@@ -122,6 +130,18 @@ def roshab():
 @pytest.fixture
 def magont():
     return PIPELINES["mag-ont"]
+
+
+@pytest.fixture
+def hidden_pipeline(monkeypatch):
+    """A pipeline declared but not offered (``selectable: False``).
+
+    None of the real ones is any more, and the rule must not go untested
+    until one is; a copy of mag-ont, so everything but the flag is sound.
+    """
+    monkeypatch.setitem(PIPELINES, "hidden-pipe",
+                        {**PIPELINES["mag-ont"], "name": "hidden-pipe", "selectable": False})
+    return "hidden-pipe"
 
 
 def write_fastq(path, reads: int = 1) -> None:
@@ -153,7 +173,7 @@ def configured(reads):
     configuration would be — a test that gets a ready run out of this has one
     nextflow could really be launched on.
 
-    mag-ont with bin QA skipped is the default because it reads no reference
+    mag-ont with GTDB-Tk skipped is the default because it reads no reference
     database at all (see "db_optional_when"), so a test that only needs a
     startable run needs nothing installed. Asking for another pipeline means
     installing what that one reads.
@@ -166,7 +186,7 @@ def configured(reads):
         pipe = experiment.pipeline
 
         values = P.param_defaults(pipe)
-        values.update({"skip_bin_qa": True} if pipeline == "mag-ont" else {})
+        values.update({"skip_gtdbtk": True} if pipeline == "mag-ont" else {})
         values.update(params or {})
         assert experiment.apply_configuration(exp_id, values) == []
 

@@ -105,10 +105,16 @@ def database_conditions(pipe: dict) -> dict[str, dict]:
 
     ``db_optional_when`` names the flags that excuse one; spelled as an
     active_when so the one evaluator below settles databases and parameters
-    alike, chaining included.
+    alike, chaining included. ``db_active_when`` is that active_when written
+    out, for a step a run has to ask for rather than skip — isolate-wf reads
+    GTDB-Tk only under ``--run_gtdbtk``. A database under both has to satisfy
+    both, as every condition of one active_when does.
     """
-    return {key: {flag: [False] for flag in flags}
-            for key, flags in (pipe.get("db_optional_when") or {}).items()}
+    conditions = {key: {flag: [False] for flag in flags}
+                  for key, flags in (pipe.get("db_optional_when") or {}).items()}
+    for key, condition in (pipe.get("db_active_when") or {}).items():
+        conditions[key] = {**conditions.get(key, {}), **condition}
+    return conditions
 
 
 def required_trigger(p: dict, values: dict) -> tuple[str, Any] | None:
@@ -174,6 +180,22 @@ def inactive_ids(pipe: dict, values: dict | None = None) -> set[str]:
         if not dropped:
             return out
         out |= dropped
+
+
+def holds(pipe: dict, condition: dict | None, values: dict | None = None) -> bool:
+    """Whether an active_when-shaped condition holds for this configuration.
+
+    For a rule outside the form that only some runs are subject to — a
+    sample-sheet check mag-ont makes only under ``--binning_map_mode all``.
+    A parameter that has dropped out of the run holds no value at all, so a
+    condition naming one does not hold: under ``--only_qc`` nothing maps.
+    """
+    if not condition:
+        return True
+    inactive = inactive_ids(pipe, values)
+    resolved = _current_values(pipe, values)
+    return all(key not in inactive and _matches(resolved.get(key), wanted)
+               for key, wanted in condition.items())
 
 
 def is_customised(p: dict, values: dict) -> bool:

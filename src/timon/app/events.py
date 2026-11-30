@@ -308,6 +308,26 @@ def _stop(entry) -> None:
     _broadcast(_target(), over=entry)
 
 
+@socketio.on("fresh_start")
+def handle_fresh_start():
+    """Stop everything of this workspace's and start the page over.
+
+    Every page open on this timon is told to reload once it is done, since
+    each of them is showing a state that no longer exists.
+    """
+    socketio.emit("workflow_output", {"data": "\n[fresh start] stopping everything "
+                                              "this workspace has going\n"})
+    socketio.start_background_task(_fresh_start)
+
+
+def _fresh_start() -> None:
+    say = lambda step, detail: socketio.emit(
+        "workflow_output", {"data": presenters.fresh_line(step, detail)})
+    report = model.fresh.fresh_start(model.EXPERIMENT, say)
+    socketio.emit("workflow_output", {"data": presenters.fresh_summary(report)})
+    socketio.emit("fresh_done", {"ok": not report.stuck})
+
+
 # ── the page going away ──────────────────────────────────────────────────────
 
 @socketio.on("disconnect")

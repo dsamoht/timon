@@ -83,8 +83,7 @@ DB_SOURCES = {
     "kraken_db": {
         "label": "Kraken2 PlusPF",
         "archive": True,
-        "description": "Archaea, bacteria, viruses, plasmids, human, vectors, "
-                       "protozoa and fungi.",
+        "description": "Archaea, bacteria, viruses, plasmids, human, protozoa, fungi.",
         # Two builds of the same collection, from the same date. The cap is
         # how much memory Kraken2 needs to hold the index while it classifies,
         # so this is a choice about the machine and not about the analysis: a
@@ -103,7 +102,7 @@ DB_SOURCES = {
                 "install_as": "k2_pluspf_16_GB_20260626",
                 # From pluspf_16_GB_20260626/pluspf_16_GB.md5, beside the tarball.
                 "md5": "da469f587c8404e686bf1248e130f8da",
-                "note": "needs 16 GB of memory to classify with",
+                "note": "needs 16 GB of RAM",
             },
             {
                 "id": "8GB",
@@ -113,8 +112,7 @@ DB_SOURCES = {
                 "install_as": "k2_pluspf_08_GB_20260626",
                 # From pluspf_08_GB_20260626/pluspf_08_GB.md5, beside the tarball.
                 "md5": "79a153b99f045bc2ae95e6d57c17a02d",
-                "note": "same organisms, hashed down to 8 GB — for a machine "
-                        "that cannot spare 16",
+                "note": "needs 8 GB of RAM, slightly less sensitive",
             },
         ],
     },
@@ -131,9 +129,7 @@ DB_SOURCES = {
         # "latest" is replaced in place at every GTDB release, so no checksum
         # written here could stay true; it rests on TLS alone.
         "md5": None,
-        "description": "The full package, which is the only one GTDB-Tk classify "
-                       "takes. Allow for a long download and twice the space "
-                       "while it unpacks.",
+        "description": "Full package; needs twice the space while unpacking.",
     },
     # timon's own: 220 dereplicated cyanobacterial genomes, published on
     # Zenodo under a record that names this exact set, so the URL is as fixed
@@ -151,6 +147,40 @@ DB_SOURCES = {
         "md5": "4c4f709c2643c62456dba170d2360a7c",
         "description": "220 dereplicated cyanobacterial genomes.",
     },
+    # The geNomad authors' own Zenodo record (DOI 10.5281/zenodo.14886553),
+    # the same file `genomad download-database` fetches from their NERSC
+    # mirror, byte for byte. v1.9 because that is what geNomad 1.13 — the
+    # version isolate-wf 0.2.0 runs — asks for in the authors' releases.txt.
+    # A versioned record, so the checksum stays true. The tarball wraps one
+    # genomad_db/ directory, which is unwrapped on install.
+    # Not a file anyone publishes: antiSMASH fetches its databases itself,
+    # with `download-antismash-databases`, and prepares them for the version
+    # that will read them. So it is built the way the pipeline's own
+    # installer builds it (modules/local/antismash/download at roshab-cli
+    # v0.1.0) — that command, in the very image the pipeline's antiSMASH
+    # step runs — with the container engine runs use, and lands complete or
+    # not at all like every download. Nothing to checksum: what arrives is
+    # whatever antiSMASH's downloader fetches and checks for itself.
+    "antismash_db": {
+        "label": "antiSMASH databases",
+        # antiSMASH says no figure for it, and it grows with each release.
+        "size": "several GB",
+        "image": "quay.io/nf-core/antismash:8.0.1--pyhdfd78af_0",
+        "command": ["download-antismash-databases", "--database-dir", "{out}"],
+        "install_as": "antismash_db_8.0.1",
+        "md5": None,
+        "description": "Built by antiSMASH 8.0.1 in its own container; fetched from antiSMASH's servers.",
+    },
+    "genomad_db": {
+        "label": "geNomad database v1.9",
+        "size": "842 MB",
+        "url": "https://zenodo.org/records/14886553/files/genomad_db_v1.9.tar.gz",
+        "archive": True,
+        "install_as": "genomad_db_v1.9",
+        # As Zenodo's record API states it for this file.
+        "md5": "67244b528bb8bed464d1ca147136d33e",
+        "description": "1.4 GB once unpacked.",
+    },
 }
 
 # What the **install databases** button fetches: installed once on a machine
@@ -159,7 +189,7 @@ DB_SOURCES = {
 # frozen once there is nothing left for it to do.
 #
 # GTDB-Tk is deliberately not in it. At ~100 GB it would make every install
-# pay for a step only mag-ont's bin QA takes, and a run that skips that step
+# pay for a step only mag-ont's bin classification takes, and a run that skips that step
 # never reads it; it is offered on its own, and only to a run that needs it.
 DATABASE_BUNDLE = ["kraken_db", "genomes_db"]
 
@@ -257,15 +287,46 @@ DATABASE_BUNDLE = ["kraken_db", "genomes_db"]
 #                                 folder is judged by the files under it,
 #                                 at any depth, which is how a pipeline that
 #                                 takes one gathers its reads
+#                       type      the schema's own "type" — the JSON types a cell
+#                                 may be read as. nf-schema reads every cell
+#                                 as JSON would (validation.cell_type), so a
+#                                 group of 45 is a number, and a column that
+#                                 takes only "string" turns it away
 #                       nonempty  the file — or one under the folder — holds
 #                                 data. An empty FastQ is a sample the run will
 #                                 fail on far from where the mistake was
 #                     A column without one is only checked for being filled,
 #                     and the file_column for existing
+#   sheet_rules       the checks the pipeline makes across rows, copied from its
+#                     own initialisation code at the pinned revision — where
+#                     they stop a run only once nextflow has pulled it. Each is
+#                     {"rule": ..., and its keys}, carried out by
+#                     validation.sheet_errors:
+#                       unique    no value of "columns" given to two samples,
+#                                 pooled across them; "files" compares them
+#                                 as paths, "what" names one in the error
+#                       same      every row gives "column" one value, or none
+#                       needs     where "column" is given, one of "any_of" is
+#                       one_kind  "kinds" ({name, filled, empty}) do not mix:
+#                                 each row is the first kind it is, or with
+#                                 "per" each group of rows the first kind any
+#                                 of them is
+#                     and optionally "within" (a column: checked per value of
+#                     it, as a pipeline checks per group), "when" (an
+#                     active_when: only for runs under those parameters) and
+#                     "why" (said with the error). Sample ids are always
+#                     unique, which every linked pipeline asks for
 #   param_groups     {group: blurb} for the section headings used by "params"
 #   db_optional_when  {db key: [flags]} — a database under "reference_data"
 #                     that is only read while none of those flags is set: not
 #                     passed, and not missing, for a run that skips its step
+#   db_active_when    {db key: active_when} — the same, for a step a run has to
+#                     ask for: the database is read only while that condition
+#                     holds, as a parameter's "active_when" would
+#   db_steps          {db key: step} — the step(s) of this pipeline that read
+#                     it, a few words for the databases card. Per pipeline,
+#                     because the same GTDB-Tk copy classifies bins in one and
+#                     isolates in another
 #   test_profile      the pipeline's own smoke-test profile, launched as
 #                     `-profile <test_profile>,<engine>` by the quick test
 #                     button. Declared only for a pipeline whose test profile
@@ -278,11 +339,18 @@ DATABASE_BUNDLE = ["kraken_db", "genomes_db"]
 #                     before it can be run — the entry stays, so nothing has to
 #                     be reconstructed when it can
 
-# The two cell rules both linked schemas use more than once.
-_NO_SPACES = {"pattern": r"^\S+$", "accepts": "a value with no spaces"}
-_GZ_FASTQ  = {"pattern": r"^\S+\.f(ast)?q\.gz$", "path": "file", "nonempty": True,
-              "accepts": "one gzipped FastQ file (.fastq.gz or .fq.gz), with no spaces "
-                         "in the path"}
+# The cell rules more than one linked schema uses.
+_TEXT      = {"pattern": r"^\S+$", "type": ["string"],
+              "accepts": "a name with no spaces that is not a number, true, false or null"}
+_FASTQ     = {"pattern": r"^\S+\.f(ast)?q(\.gz)?$", "path": "file", "nonempty": True, "type": ["string"],
+              "accepts": "one FastQ file (.fastq or .fq, optionally gzipped), with no "
+                         "spaces in the path"}
+
+# roshab-cli's labels take a whole number as well ("type": ["string",
+# "integer"]), which a decimal or true/false still is not.
+_ROSHAB_LABEL = {"pattern": r"^\S+$", "type": ["string", "integer"],
+                 "accepts": "a value with no spaces that is not a decimal number, "
+                            "true, false or null"}
 
 PIPELINES = {
     "roshab-cli": {
@@ -290,9 +358,10 @@ PIPELINES = {
         "description": "Taxonomic classification and assessment of cyanotoxin biosynthesis potential from nanopore reads",
         "icon": "img/bloom_orig.png",
         "pipeline": "dsamoht/roshab-cli",
-        # The first release. Bumping it is a timon release, and the defaults
-        # below have to be rechecked against that tag's nextflow_schema.json.
-        "revision": "v0.1.0",
+        # Bumping it is a timon release, and the defaults below have to be
+        # rechecked against that tag's nextflow_schema.json. v0.2.0 changed no
+        # parameter and no sample-sheet column of v0.1.0's.
+        "revision": "v0.2.0",
         "profiles": ["docker", "singularity", "apptainer"],
         # conf/test.config at this revision names its own sample sheet and
         # every database it reads — the viral Kraken2 index by URL, the CoverM
@@ -307,24 +376,30 @@ PIPELINES = {
         # from v0.1.0 the pipeline ships its own (assets/cyanotoxin_genes_
         # mibig-4.0_two-class_v2.faa), whose sixth header field tells toxin
         # genes from the rest, and the reports are written against that panel.
-        "reference_data": ["kraken_db", "genomes_db"],
+        "reference_data": ["kraken_db", "genomes_db", "antismash_db"],
+        # Only the contig route runs antiSMASH; `reads` never assembles.
+        "db_active_when": {"antismash_db": {"mode": ["assembly", "both"]}},
+        "db_steps": {"kraken_db": "Kraken2/Bracken read classification",
+                     "genomes_db": "CoverM genome abundance",
+                     "antismash_db": "antiSMASH BGC detection, on the assembly routes"},
         # Matches assets/schema_input.json at this revision, which requires
         # every one of them — so no "required_columns" here.
         "columns": ["sample_id", "group", "info", "date", "reads"],
         "column_rules": {
-            "sample_id": {"pattern": r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "sample_id": {"pattern": r"^[A-Za-z0-9][A-Za-z0-9._-]*$", "type": ["string", "integer"],
                           "accepts": "a name starting with a letter or digit, then only "
                                      "letters, digits, hyphens, dots and underscores"},
-            "group":     _NO_SPACES,
-            "info":      _NO_SPACES,
+            "group":     _ROSHAB_LABEL,
+            "info":      _ROSHAB_LABEL,
             # Stricter than the schema's own "^\S+$": the page draws the column
             # as a date field, which writes nothing else, and a date the
             # figures cannot order is worth refusing before the run.
-            "date":      {"pattern": r"^\d{4}-\d{2}-\d{2}$", "accepts": "a date as YYYY-MM-DD"},
+            "date":      {"pattern": r"^\d{4}-\d{2}-\d{2}$", "type": ["string", "integer"],
+                          "accepts": "a date as YYYY-MM-DD"},
             # A file or a folder: bin/concatenate_reads.py takes either, and
             # gathers *.fastq, *.fq and their .gz forms from a folder by
             # rglob, so at any depth and by case.
-            "reads":     {"pattern": r"^\S+$", "path": "any", "name": r"\.f(ast)?q(\.gz)?$",
+            "reads":     {"pattern": r"^\S+$", "path": "any", "type": ["string"], "name": r"\.f(ast)?q(\.gz)?$",
                           "nonempty": True,
                           "accepts": "a FastQ file (.fastq or .fq, optionally gzipped) or a "
                                      "folder holding them, with no spaces in the path"},
@@ -338,10 +413,8 @@ PIPELINES = {
             "taxonomic profiling": "Kraken2, Bracken and CoverM options.",
             "read screening": "The `reads` route: cyanotoxin genes called straight off the QC'd reads with DIAMOND.",
             "assembly": "The `assembly` and `both` routes: how the reads are assembled before they are screened.",
-            "BGC screening": "Detection of biosynthetic gene clusters in the assembled contigs.",
-            "reference databases": "Needed only by the steps named. Kraken2 and the genome database are "
-                                   "timon's own — installed once, from the databases card — and the gene "
-                                   "database ships with the pipeline, so none of them is asked for here.",
+            "BGC screening": "Detection of biosynthetic gene clusters in the assembled contigs. "
+                             "antiSMASH reads timon's own copy of its databases, from the databases card.",
         },
         "params": [
             {"id": "mode", "label": "screening mode", "type": "select", "default": "reads",
@@ -451,19 +524,6 @@ PIPELINES = {
             # blastp, GECCO, DeepBGC, BiG-SCAPE and the merge between them are
             # gone, and so are their parameters and databases.
 
-            # A database only the contig route reads. Asked for here rather
-            # than through reference_data because whether a run needs it follows
-            # from the mode, not from the pipeline choice, and an empty value
-            # is simply not passed on the command line. active_when and
-            # required_when say the same thing: it is asked for exactly when
-            # it is read.
-            {"id": "antismash_db", "label": "antiSMASH databases", "type": "text", "default": "",
-             "placeholder": "/path/to/antismash_db", "path": "any", "group": "reference databases",
-             "active_when": {"mode": ["assembly", "both"]},
-             "required_when": {"mode": ["assembly", "both"]},
-             "description": "Required with screening mode `assembly` or `both`.",
-             "help_text": "A directory or a `.tar.gz` tarball, created with `download-antismash-databases` "
-                          "from the antiSMASH distribution."},
         ]
     },
     "mag-ont": {
@@ -471,12 +531,12 @@ PIPELINES = {
         "description": "Long reads-first metagenome assembly and binning with support for short reads",
         "icon": "img/mag-icon.png",
         "pipeline": "dsamoht/mag-ont",
-        # The nf-core template release. Bumping it is a timon release, and the
-        # defaults below have to be rechecked against that tag's
-        # nextflow_schema.json. The pipeline refuses a run that names
-        # --medaka_model or --skip_medaka with any assembler but flye, which
-        # is what the active_when on those two keeps off the command line.
-        "revision": "v1.4.0",
+        # Bumping it is a timon release, and the defaults below have to be
+        # rechecked against that tag's nextflow_schema.json. The pipeline
+        # refuses a run that names --medaka_model or --skip_medaka with any
+        # assembler but flye, which is what the active_when on those two keeps
+        # off the command line. From 1.5.0 the release tags carry no "v".
+        "revision": "1.5.2",
         # Those of the tag's nextflow.config that timon supports (see
         # model.nextflow.CONTAINER_BINARIES). The pipeline declares more —
         # podman, shifter, charliecloud, wave, mamba — and "debug", "gpu" and
@@ -488,7 +548,10 @@ PIPELINES = {
         # is set. Demanding it from a run that skips the step it feeds would
         # lock the user out of a configuration the pipeline accepts.
         # --only_qc stops before binning, so nothing reads it then either.
-        "db_optional_when": {"gtdbtk_db": ["skip_gtdbtk", "skip_bin_qa", "only_qc"]},
+        # Not --skip_bin_qa: from 1.5.0 that skips CheckM2 alone, and GTDB-Tk
+        # still classifies the bins.
+        "db_optional_when": {"gtdbtk_db": ["skip_gtdbtk", "only_qc"]},
+        "db_steps": {"gtdbtk_db": "GTDB-Tk classification of the bins"},
         # Matches assets/schema_input.json at this revision, which requires
         # only the two identifiers and then either something to assemble or
         # something already assembled. Short reads are an optional extra used
@@ -499,25 +562,58 @@ PIPELINES = {
         "one_of_columns": [["assembly_fasta", "long_reads"]],
         "paired_columns": [["short_reads_1", "short_reads_2"]],
         # Every path is one file, never a folder: a sample sequenced in chunks
-        # has to be concatenated before it can be named here.
+        # has to be concatenated before it can be named here. Reads may be
+        # left uncompressed from 1.5.0.
         "column_rules": {
-            "sample_id":      _NO_SPACES,
-            "group":          _NO_SPACES,
-            "assembly_fasta": {"pattern": r"^\S+\.(fa|fasta|fna)(\.gz)?$", "path": "file",
+            "sample_id":      _TEXT,
+            "group":          _TEXT,
+            "assembly_fasta": {"pattern": r"^\S+\.(fa|fasta|fna)(\.gz)?$", "path": "file", "type": ["string"],
                                "nonempty": True,
                                "accepts": "one FASTA file (.fa, .fasta or .fna, optionally "
                                           "gzipped), with no spaces in the path"},
-            "long_reads":     _GZ_FASTQ,
-            "short_reads_1":  _GZ_FASTQ,
-            "short_reads_2":  _GZ_FASTQ,
+            "long_reads":     _FASTQ,
+            "short_reads_1":  _FASTQ,
+            "short_reads_2":  _FASTQ,
         },
+        # validateGroup and validateRun in subworkflows/local/pipeline_
+        # initialisation at this revision. A group is assembled and binned as
+        # one, so its rows have to agree: one assembly or none, reads to bin
+        # it with, and one mapper — which `all` makes one for the whole run.
+        # The group's own "no assembly and no long reads" is implied by
+        # one_of_columns on every row, and its unique sample ids by timon's
+        # own, which are unique across the whole sheet.
+        "sheet_rules": [
+            {"rule": "unique", "within": "group", "files": True, "what": "read file",
+             "columns": ["long_reads", "short_reads_1", "short_reads_2"]},
+            {"rule": "same", "within": "group", "column": "assembly_fasta"},
+            {"rule": "needs", "within": "group", "column": "assembly_fasta",
+             "any_of": ["long_reads", "short_reads_1"],
+             "why": "a given assembly is binned with the group's reads"},
+            # A group with paired-end reads maps those alone, so a sample of it
+            # with long reads and no pair would add no coverage. A row with
+            # both is paired-end, as the pipeline counts it; one with only an
+            # assembly is neither.
+            {"rule": "one_kind", "within": "group",
+             "kinds": [{"name": "paired-end reads", "filled": ["short_reads_1", "short_reads_2"]},
+                       {"name": "long reads only", "filled": ["long_reads"]}],
+             "why": "a group with paired-end reads is mapped with those alone, so give "
+                    "every sample of it paired-end reads, or none"},
+            {"rule": "one_kind", "per": "group", "when": {"binning_map_mode": ["all"]},
+             "kinds": [{"name": "paired-end reads", "filled": ["short_reads_1", "short_reads_2"]},
+                       {"name": "long reads"}],
+             "why": "coverage mapping 'all' maps every sample against every assembly, "
+                    "so the whole run is mapped with one read type"},
+            {"rule": "unique", "when": {"binning_map_mode": ["all"]}, "files": True, "what": "read file",
+             "columns": ["long_reads", "short_reads_1", "short_reads_2"]},
+        ],
         "param_groups": {
             "read QC":  "Quality control and filtering of long reads.",
             "assembly": "How the long reads are assembled, and — with Flye — polished.",
-            "binning":  "Which binners run, and how they are configured.",
+            "binning":  "How the reads are mapped back to the assemblies, and which binners run. "
+                        "MetaBAT2 always runs; COMEBin and SemiBin2 can be left out.",
             "bin QC & reporting": "Quality assessment and classification of the recovered bins, and the run report. "
-                                  "GTDB-Tk reads timon's own copy of its database; skipping it, or bin QA, "
-                                  "means the database is not needed at all.",
+                                  "GTDB-Tk reads timon's own copy of its database; skipping it means the "
+                                  "database is not needed at all.",
         },
         "params": [
             # "skip QC" is the switch for the whole group: with it set, the
@@ -550,6 +646,13 @@ PIPELINES = {
             {"id": "assembler",     "label": "assembler",   "type": "select", "default": "flye",
              "enum": ["flye", "metamdbg"], "active_when": {"only_qc": [False]}, "group": "assembly",
              "description": "Long read assembler to use."},
+            {"id": "flye_read_type", "label": "Flye read type", "type": "select", "default": "nano-hq",
+             "enum": ["nano-hq", "nano-raw", "nano-corr", "pacbio-hifi", "pacbio-raw", "pacbio-corr"],
+             "group": "assembly", "active_when": {"only_qc": [False], "assembler": ["flye"]},
+             "description": "Read type given to Flye.",
+             "help_text": "`nano-hq` is for Nanopore reads basecalled with Guppy 5+ or Dorado (error rate below "
+                          "5%), `nano-raw` for older Nanopore reads. The PacBio types are for HiFi "
+                          "(`pacbio-hifi`) and CLR (`pacbio-raw`) reads."},
             # Medaka polishes Flye assemblies only — metaMDBG produces a
             # consensus of its own — and the pipeline refuses a run that names
             # either Medaka parameter with any other assembler rather than
@@ -572,11 +675,6 @@ PIPELINES = {
                           "rewrite a low-coverage genome with the sequence of a high-coverage relative. Untick "
                           "to polish anyway, with a Medaka model that matches the basecaller."},
 
-            # Read by the MAXBIN process alone (conf/modules.config), so it
-            # goes with the binner.
-            {"id": "maxbin_minlen",  "label": "MaxBin2 min. contig length", "type": "number", "default": 2500, "min": 0, "max": 10000000,
-             "group": "binning", "active_when": {"only_qc": [False], "skip_maxbin": [False]},
-             "description": "Minimum contig length considered by MaxBin2."},
             # The single-contig MAG hold-out is decided by CheckM2, so the
             # whole of it sits under "skip bin QA" in the pipeline (main.nf).
             {"id": "sc_mag_minimum", "label": "single-contig MAG length",   "type": "number", "default": 500000, "min": 0, "max": 100000000,
@@ -600,19 +698,31 @@ PIPELINES = {
                           "one per sample of the group, which gives the binners a differential coverage signal even "
                           "for a group holding a single sample. It costs one mapping job per assembly and per "
                           "sample, and every group of the run has to use the same read type."},
-            {"id": "skip_maxbin",  "label": "skip MaxBin2",  "type": "bool", "default": False, "active_when": {"only_qc": [False]}, "group": "binning",
-             "description": "Skip binning with MaxBin2."},
-            {"id": "skip_concoct", "label": "skip CONCOCT",  "type": "bool", "default": False, "active_when": {"only_qc": [False]}, "group": "binning",
-             "description": "Skip binning with CONCOCT."},
+            # Read by MINIMAP alone (conf/modules.config): a group with
+            # paired-end reads is mapped with those instead, and ignores it.
+            {"id": "minimap2_preset", "label": "minimap2 preset", "type": "select", "default": "map-ont",
+             "enum": ["map-ont", "lr:hq", "map-hifi", "map-pb"], "group": "binning",
+             "active_when": {"only_qc": [False]},
+             "description": "minimap2 preset used to map the long reads against the assemblies.",
+             "help_text": "`map-ont` suits every Nanopore read. `lr:hq` is minimap2's preset for Nanopore Q20+ "
+                          "reads (R10.4.1 with a sup or hac basecaller, or duplex); `map-hifi` and `map-pb` are "
+                          "for PacBio HiFi and CLR reads."},
+            # COMEBin replaced MaxBin2 and CONCOCT in 1.5.0.
+            {"id": "skip_comebin", "label": "skip COMEBin",  "type": "bool", "default": False, "active_when": {"only_qc": [False]}, "group": "binning",
+             "description": "Skip binning with COMEBin.",
+             "help_text": "COMEBin has no Conda environment: a run under the `conda` profile has to skip it."},
             {"id": "skip_semibin", "label": "skip SemiBin2", "type": "bool", "default": False, "active_when": {"only_qc": [False]}, "group": "binning",
              "description": "Skip binning with SemiBin2."},
 
             {"id": "skip_bin_qa", "label": "skip bin QA",  "type": "bool", "default": False, "active_when": {"only_qc": [False]}, "group": "bin QC & reporting",
-             "description": "Skip CheckM2, GTDB-Tk and the MAG summary."},
-            # Under "skip bin QA", which already takes GTDB-Tk with it — and
+             "description": "Skip CheckM2: no quality assessment of the bins, and no single-contig MAGs held out of binning.",
+             "help_text": "The single-contig MAG candidates are sorted on CheckM2 completeness, so without CheckM2 "
+                          "every contig goes to the binners. GTDB-Tk and the MAG summary still run; the summary's "
+                          "quality columns are then empty."},
+            # Its own switch from 1.5.0, no longer under "skip bin QA" — and
             # with it goes gtdbtk_db, through "db_optional_when" above.
             {"id": "skip_gtdbtk", "label": "skip GTDB-Tk", "type": "bool", "default": False, "group": "bin QC & reporting",
-             "active_when": {"only_qc": [False], "skip_bin_qa": [False]},
+             "active_when": {"only_qc": [False]},
              "description": "Skip taxonomic classification with GTDB-Tk."},
             {"id": "skip_multiqc", "label": "skip MultiQC", "type": "bool", "default": False, "group": "bin QC & reporting",
              "description": "Skip the MultiQC report."},
@@ -623,28 +733,134 @@ PIPELINES = {
         "description": "Workflow for consensus isolate genome assembly",
         "icon": "img/isolate-icon.png",
         "pipeline": "dsamoht/isolate-wf",
-        # The repository is not published yet; runs are refused until it exists
-        # and a revision is pinned here. Until then it is not offered either:
-        # a card whose only answer is a refusal is worse than no card, and the
-        # entry is kept so that publishing the pipeline is a revision and a
-        # flag rather than a rewrite.
-        "revision": None,
-        "selectable": False,
+        # Bumping it is a timon release, and the defaults below have to be
+        # rechecked against that tag's nextflow_schema.json. The tag's
+        # manifest asks for nextflow >= 26.04.0, and says so itself at launch.
+        "revision": "0.2.0",
+        # Those of the tag's nextflow.config that timon supports. Its modules
+        # carry environment.yml files, but several run images of the
+        # pipeline's own (docker.io/dsamoht/…), so conda is not offered.
         "profiles": ["docker", "singularity", "apptainer"],
+        # conf/test.config at this revision names a sample sheet whose reads
+        # are fetched by URL from the pipeline's own repository, and skips
+        # every step that reads a database, so the quick test needs nothing
+        # from the form. It runs three assemblers rather than nine and sizes
+        # itself for a 4-CPU, 15 GB runner.
+        "test_profile": "test",
         "file_column": "long_reads",
-        "reference_data": [],
+        # timon's own GTDB-Tk copy, the same one mag-ont reads. The pipeline
+        # reads it only under --run_gtdbtk, which is off by default — so the
+        # ~100 GB is asked for only by a run that classifies.
+        #
+        # geNomad runs by default, so its database is read unless "skip
+        # geNomad" is ticked. The pipeline would quietly skip the step when
+        # no database is given; timon finds one instead, as it does every
+        # other, and ticking the box is how a run goes without.
+        "reference_data": ["gtdbtk_db", "genomad_db"],
+        "db_active_when": {"gtdbtk_db": {"run_gtdbtk": [True]}},
+        "db_optional_when": {"genomad_db": ["skip_genomad"]},
+        "db_steps": {"gtdbtk_db": "GTDB-Tk classification of the isolates",
+                     "genomad_db": "geNomad plasmid and virus detection"},
+        # Matches assets/schema_input.json at this revision: an identifier and
+        # long reads on every row, Autocycler assembling from those alone.
+        # Short reads are accepted as a pair or not at all.
         "columns": ["sample_id", "long_reads", "short_reads_1", "short_reads_2"],
-        # Short reads are what makes the assembly a consensus one, but the
-        # pipeline also runs without them.
         "required_columns": ["sample_id", "long_reads"],
+        "paired_columns": [["short_reads_1", "short_reads_2"]],
+        # Every path is one FastQ file, gzipped or not — never a folder.
+        "column_rules": {
+            "sample_id":     _TEXT,
+            "long_reads":    _FASTQ,
+            "short_reads_1": _FASTQ,
+            "short_reads_2": _FASTQ,
+        },
+        # validateSamples in subworkflows/local/pipeline_initialisation at
+        # this revision: each sample's outputs are named after it, so two
+        # sharing a read file are the same isolate counted twice.
+        "sheet_rules": [
+            {"rule": "unique", "files": True, "what": "read file", "columns": ["long_reads"]},
+        ],
+        "param_groups": {
+            "read QC":    "Quality control and filtering of the long reads before assembly.",
+            "assembly":   "How Autocycler builds its consensus, and what is done with it after.",
+            "assemblers": "Every read subset is assembled by each assembler left on, and Autocycler "
+                          "reconciles them. At least one has to stay on; Canu and NECAT are the "
+                          "slowest and the hungriest for memory.",
+            "genome QC":  "Quality assessment of each final assembly. geNomad is switched on "
+                          "and off beside its database.",
+            "run-level":  "Steps run once over the final assemblies of every sample. GTDB-Tk "
+                          "classification is switched on beside its database.",
+        },
         "params": [
-            {"id": "skip_qc",          "label": "skip QC",                 "type": "bool",   "default": False},
-            {"id": "skip_porechop",    "label": "skip Porechop",           "type": "bool",   "default": False,
-             "active_when": {"skip_qc": [False]}},
-            {"id": "chopper_minq",     "label": "min. Q-score (Phred)",    "type": "number", "default": 10,   "min": 1, "max": 60,
-             "active_when": {"skip_qc": [False]}},
-            {"id": "chopper_minlength","label": "min. length",             "type": "number", "default": 1000, "min": 0, "max": 10000,
-             "active_when": {"skip_qc": [False]}},
+            {"id": "chopper_minlength", "label": "min. length",           "type": "number", "default": 1000, "min": 0, "max": 1000000,
+             "group": "read QC", "active_when": {"skip_qc": [False]},
+             "description": "Minimum read length kept by Chopper."},
+            {"id": "chopper_minq",      "label": "min. Q-score (Phred)",  "type": "number", "default": 10,   "min": 0, "max": 60,
+             "group": "read QC", "active_when": {"skip_qc": [False]},
+             "description": "Minimum average read quality kept by Chopper."},
+            {"id": "skip_qc",           "label": "skip QC",               "type": "bool",   "default": False, "group": "read QC",
+             "description": "Skip long read quality control entirely."},
+            {"id": "skip_nanoplot",     "label": "skip NanoPlot",         "type": "bool",   "default": False, "group": "read QC",
+             "active_when": {"skip_qc": [False]},
+             "description": "Skip NanoPlot read quality reports."},
+            {"id": "skip_porechop",     "label": "skip Porechop",         "type": "bool",   "default": False, "group": "read QC",
+             "active_when": {"skip_qc": [False]},
+             "description": "Skip Porechop_ABI adapter removal."},
+
+            {"id": "read_type", "label": "read type", "type": "select", "default": "ont_r10",
+             "enum": ["ont_r9", "ont_r10", "pacbio_clr", "pacbio_hifi"], "group": "assembly",
+             "description": "Sequencing chemistry of the long reads.",
+             "help_text": "Passed to the Autocycler assembly helper scripts, which pick each assembler's "
+                          "settings for the chemistry."},
+            {"id": "skip_dnaapler", "label": "skip Dnaapler", "type": "bool", "default": False, "group": "assembly",
+             "description": "Skip Dnaapler reorientation of the final assembly."},
+            # Defaults to true, so unticking it is what puts `--skip_failed_samples
+            # false` on the command line (build_command).
+            {"id": "skip_failed_samples", "label": "carry on past a failed sample", "type": "bool", "default": True,
+             "group": "assembly",
+             "description": "Let a sample whose task fails stop on its own while the others carry on.",
+             "help_text": "A task that still fails after its retries ends its sample only, and the sample's "
+                          "summary log says where it stopped. Untick to stop the whole run at the first failure."},
+
+            {"id": "skip_flye",        "label": "skip Flye",        "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_plassembler", "label": "skip Plassembler", "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_canu",        "label": "skip Canu",        "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_metamdbg",    "label": "skip metaMDBG",    "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_miniasm",     "label": "skip miniasm",     "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_myloasm",     "label": "skip Myloasm",     "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_raven",       "label": "skip Raven",       "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_necat",       "label": "skip NECAT",       "type": "bool", "default": False, "group": "assemblers"},
+            {"id": "skip_nextdenovo",  "label": "skip NextDenovo",  "type": "bool", "default": False, "group": "assemblers"},
+
+            {"id": "skip_checkm2", "label": "skip CheckM2", "type": "bool", "default": False, "group": "genome QC",
+             "description": "Skip CheckM2 completeness and contamination estimates."},
+            # Percentages the pipeline declares as numbers, not integers: step
+            # "any" keeps 92.5 from being saved back as 92. Both only flag an
+            # assembly in the summary logs; neither drops one.
+            {"id": "checkm2_min_completeness",  "label": "min. completeness (%)",  "type": "number", "default": 90,
+             "min": 0, "max": 100, "step": "any", "group": "genome QC", "active_when": {"skip_checkm2": [False]},
+             "description": "Flag assemblies under this CheckM2 completeness in the summary logs."},
+            {"id": "checkm2_max_contamination", "label": "max. contamination (%)", "type": "number", "default": 5,
+             "min": 0, "max": 100, "step": "any", "group": "genome QC", "active_when": {"skip_checkm2": [False]},
+             "description": "Flag assemblies over this CheckM2 contamination in the summary logs.",
+             "help_text": "High contamination in an isolate often means a mixed culture."},
+            {"id": "skip_genomad", "label": "skip geNomad", "type": "bool", "default": False, "group": "genome QC",
+             "description": "Skip geNomad identification of plasmids, viruses and proviruses."},
+
+            {"id": "run_gtdbtk", "label": "classify with GTDB-Tk", "type": "bool", "default": False, "group": "run-level",
+             "description": "Classify the final assemblies with GTDB-Tk classify_wf.",
+             "help_text": "Runs once for the whole run, with `--skip_ani_screen`. Needs the GTDB-Tk reference "
+                          "data (~100 GB), installed from the databases card."},
+            {"id": "run_dedup", "label": "flag duplicate isolates", "type": "bool", "default": False, "group": "run-level",
+             "description": "Compare every pair of final assemblies with skani and flag the duplicates."},
+            {"id": "dedup_min_ani", "label": "min. ANI (%)", "type": "number", "default": 99.9,
+             "min": 0, "max": 100, "step": "any", "group": "run-level", "active_when": {"run_dedup": [True]},
+             "description": "Minimum ANI for two isolates to be flagged as the same strain."},
+            {"id": "dedup_min_af", "label": "min. aligned fraction (%)", "type": "number", "default": 95,
+             "min": 0, "max": 100, "step": "any", "group": "run-level", "active_when": {"run_dedup": [True]},
+             "description": "Minimum aligned fraction, in both directions, for two isolates to be the same strain."},
+            {"id": "skip_multiqc", "label": "skip MultiQC", "type": "bool", "default": False, "group": "run-level",
+             "description": "Skip the MultiQC report."},
         ]
     }
 }

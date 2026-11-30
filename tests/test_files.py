@@ -54,6 +54,23 @@ def test_a_symlink_is_judged_by_where_it_actually_goes(rooted, tmp_path):
         files.resolve(str(rooted / "shortcut"))
 
 
+def test_a_fresh_timon_browses_the_whole_disk(tmp_path):
+    """Like a file dialog: nothing has to be granted before leaving the folder."""
+    assert files.Access().granted() is True
+
+
+def test_the_shortcuts_follow_what_may_be_browsed(rooted):
+    assert [p["name"] for p in files.places()] == ["workspace"]
+
+    files.ACCESS.allow_outside()
+    places = files.places()
+    names = [p["name"] for p in places]
+    assert names[:2] == ["workspace", "home"]
+    assert places[-1]["path"] == rooted.anchor
+    # Every one is somewhere the browser can actually open.
+    assert all(files.resolve(p["path"]).is_dir() for p in places)
+
+
 def test_a_grant_can_be_taken_back(rooted, tmp_path):
     files.ACCESS.allow_outside()
     files.ACCESS.lock()
