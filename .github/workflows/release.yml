@@ -4,9 +4,13 @@ name: Release
 # The version *is* the tag (hatch-vcs), so there is nothing to keep in step —
 # only something to confirm: the check below catches a checkout that arrived
 # without its tags, which would otherwise publish a dev version.
+#
+# Tags are written with a leading "v" (v0.2.0). A tag pushed without one
+# (0.2.0) is released all the same, and then renamed to the "v" form by the
+# last job, so the list of tags keeps one spelling.
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*", "[0-9]*"]
 
 permissions:
   contents: read
@@ -68,3 +72,39 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # After the upload, so a run that stops earlier leaves the tag as it was
+  # pushed and can be retried with it. The version is read without the "v"
+  # either way, so the renamed tag names the same release.
+  add-v:
+    name: rename the tag to v${{ github.ref_name }}
+    needs: publish
+    if: ${{ !startsWith(github.ref_name, 'v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BARE: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tag v${{ github.ref_name }} on the same commit
+        # A push made with the workflow's own token starts no workflow, so
+        # the new tag does not release a second time.
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$BARE" >/dev/null; then
+            echo "::error::v$BARE already exists; leaving $BARE as it is"
+            exit 1
+          fi
+          git tag "v$BARE" "$GITHUB_SHA"
+          git push origin "refs/tags/v$BARE"
+      - name: Move its GitHub release, then drop the bare tag
+        # A release made in the web page with the bare tag would otherwise be
+        # left pointing at a tag that no longer exists.
+        run: |
+          if gh release view "$BARE" >/dev/null 2>&1; then
+            gh release edit "$BARE" --tag "v$BARE"
+          fi
+          git push origin ":refs/tags/$BARE"
