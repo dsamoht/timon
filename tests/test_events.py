@@ -63,20 +63,40 @@ def console(app, workspace, configured, monkeypatch):
     model.RUN.cancel()
     model.RUN.outcome()
     for client in clients:
+        BACKLOG.pop(id(client), None)
         if client.is_connected():
             client.disconnect()
 
 
+# What a page was sent and a helper read past without wanting. On a slow
+# runner the first lines of a run arrive in the same batch as the state that
+# announced it, and dropping them there is the test losing output the server
+# did send.
+BACKLOG: dict[int, list] = {}
+
+
+def received(client) -> list:
+    """Everything this page has been sent and nothing has consumed yet."""
+    return BACKLOG.pop(id(client), []) + client.get_received()
+
+
 def wait_for(client, event: str, timeout: float = 20.0) -> dict:
-    """The next message of this kind, or a failure that says what came instead."""
-    seen = []
+    """The next message of this kind, or a failure that says what came instead.
+
+    Whatever else is read on the way is kept for the next reader.
+    """
+    seen, kept = [], []
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for message in client.get_received():
+        messages = received(client)
+        for i, message in enumerate(messages):
             seen.append(message["name"])
             if message["name"] == event:
+                BACKLOG[id(client)] = kept + messages[i + 1:]
                 return message["args"][0]
+            kept.append(message)
         time.sleep(0.1)
+    BACKLOG[id(client)] = kept
     raise AssertionError(f"no {event!r} within {timeout}s; saw {seen}")
 
 
@@ -85,7 +105,7 @@ def collect(client, seconds: float = 2.0) -> tuple[str, list]:
     text, states = "", []
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        for message in client.get_received():
+        for message in received(client):
             if message["name"] == "workflow_output":
                 text += message["args"][0]["data"]
             elif message["name"] == "run_state":
