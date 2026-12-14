@@ -63,13 +63,16 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # The whole of CI, on the commit being released. A version can never be
-  # re-uploaded to PyPI, so a release of a commit whose tests fail is one that
-  # cannot be taken back — it has to be stopped before the upload.
+  # CI on the commit being released. A version can never be re-uploaded to
+  # PyPI, so a release of a commit whose tests fail is one that cannot be
+  # taken back — it has to be stopped before the upload. macOS is left to the
+  # push CI (see ci.yml).
   ci:
     name: CI
     needs: prepare
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_macos: true
 
   build:
     name: build and check

@@ -7,6 +7,13 @@ on:
   workflow_dispatch:
   # Called by release.yml, so a tag is only published once this passes on it.
   workflow_call:
+    inputs:
+      # A release skips macOS: its runners queue for up to an hour, the commit
+      # was already tested there on its push to main, and a release waiting on
+      # one blocks the upload for nothing new.
+      skip_macos:
+        type: boolean
+        default: false
 
 # A newer push to the same ref makes the older run's answer irrelevant.
 concurrency:
@@ -25,9 +32,14 @@ jobs:
       matrix:
         # Both systems, because model/live.py asks the OS about processes
         # (ps -o lstart=, process groups) and the two answer differently.
-        # Both ends of requires-python.
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.10", "3.13"]
+        # Both ends of requires-python on Linux; macOS once, since its runners
+        # are scarce and it is the OS rather than the Python that differs.
+        # (skip_macos is null outside a workflow_call, which reads as false.)
+        os: ${{ inputs.skip_macos && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        python: ["3.13"]
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
     steps:
       - uses: actions/checkout@v4
         with:
