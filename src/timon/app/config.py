@@ -360,8 +360,9 @@ PIPELINES = {
         "pipeline": "dsamoht/roshab-cli",
         # Bumping it is a timon release, and the defaults below have to be
         # rechecked against that tag's nextflow_schema.json. v0.2.0 changed no
-        # parameter and no sample-sheet column of v0.1.0's.
-        "revision": "v0.2.0",
+        # parameter and no sample-sheet column of v0.1.0's; v0.2.1 changed only
+        # kraken_confidence's default, to 0.02, and the MultiQC section title.
+        "revision": "v0.2.1",
         "profiles": ["docker", "singularity", "apptainer"],
         # conf/test.config at this revision names its own sample sheet and
         # every database it reads — the viral Kraken2 index by URL, the CoverM
@@ -449,12 +450,12 @@ PIPELINES = {
 
             # A fraction the pipeline declares as a float: step "any" keeps
             # 0.05 from being saved back as 0.
-            {"id": "kraken_confidence", "label": "Kraken2 confidence", "type": "number", "default": 0.0,
+            {"id": "kraken_confidence", "label": "Kraken2 confidence", "type": "number", "default": 0.02,
              "min": 0, "max": 1, "step": "any", "group": "taxonomic profiling",
              "description": "Kraken2 confidence score threshold, between 0 and 1.",
              "help_text": "Fraction of a read's k-mers that must map to a taxon's clade for the read to be assigned "
-                          "to it. `0` (the default) keeps Kraken2's own behaviour; higher values make classification "
-                          "more conservative at the cost of sensitivity."},
+                          "to it. `0.02` is the default here; `0` keeps Kraken2's own behaviour, and higher values "
+                          "make classification more conservative at the cost of sensitivity."},
             # Only a length the installed Kraken2 index has a distribution
             # for is a length Bracken can run with, so the options are read
             # off the index (timon.paths.DATABASE_OPTIONS) and not written here.
