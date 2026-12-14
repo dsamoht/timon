@@ -233,29 +233,26 @@ def test_the_first_section_still_standing_is_where_the_form_starts(experiment):
 
 # ── the databases card ───────────────────────────────────────────────────────
 
-def test_a_fresh_install_offers_the_button_and_says_the_run_is_waiting(experiment):
+def test_a_fresh_install_offers_each_database_and_says_the_run_is_waiting(experiment):
     view = presenters.databases_view(experiment)
-    assert view["installed"] is False
-    assert view["can_install"] is True
+    assert all(row["can_install"] for row in view["bundle"])
     assert view["missing"] == ["kraken_db", "genomes_db"]
     assert [row["key"] for row in view["bundle"]] == ["kraken_db", "genomes_db"]
 
 
-def test_an_installed_bundle_freezes_the_button(experiment, installed):
+def test_an_installed_database_offers_nothing_to_install(experiment, installed):
     installed("kraken_db", "genomes_db")
     view = presenters.databases_view(experiment)
-    assert view["installed"] is True
-    assert view["can_install"] is False
+    assert not any(row["can_install"] for row in view["bundle"])
     assert view["missing"] == []
     assert all(row["present"] for row in view["bundle"])
 
 
-def test_the_button_is_still_offered_while_one_of_the_two_is_there(experiment, installed):
-    """Pressing it again after one download failed fetches the other."""
+def test_only_the_missing_one_of_the_two_is_offered(experiment, installed):
     installed("kraken_db")
     view = presenters.databases_view(experiment)
-    assert view["installed"] is False
-    assert view["can_install"] is True
+    offered = {row["key"]: row["can_install"] for row in view["bundle"]}
+    assert offered == {"kraken_db": False, "genomes_db": True}
     assert view["missing"] == ["genomes_db"]
 
 
@@ -369,12 +366,11 @@ def test_a_moved_box_leaves_the_form_but_is_still_submitted(experiment):
 
 def test_the_card_shows_only_what_the_chosen_pipeline_can_read(experiment):
     """isolate-wf reads neither Kraken2 nor the genome set: no rows for them,
-    and no bundle button — GTDB-Tk for a run that classifies, and geNomad,
+    only GTDB-Tk for a run that classifies, and geNomad,
     which a default run reads."""
     experiment.set_pipeline("isolate-wf")
     view = presenters.databases_view(experiment)
     assert view["bundle"] == []
-    assert view["offers_bundle"] is False
     assert [(row["key"], row["needed"]) for row in view["extra"]] == [
         ("gtdbtk_db", False), ("genomad_db", True)]
     assert all(row["can_install"] for row in view["extra"])
@@ -603,3 +599,9 @@ def test_no_step_is_done_before_a_workflow_is_chosen(workspace):
     view = presenters.run_view(unchosen, NEXTFLOW, DOCKER)
     assert view["chosen"] is False and view["pipeline_id"] == ""
     assert view["can_start"] is False and view["can_test"] is False
+
+
+def test_samples_with_little_data_are_listed_smallest_first_with_a_size():
+    view = presenters.thin_view({"barcode02": 900_000, "barcode01": 4_000})
+    assert view == [{"name": "barcode01", "size": "3.9 KB"},
+                    {"name": "barcode02", "size": "879 KB"}]

@@ -316,10 +316,10 @@
                max-tablet:col-start-1 max-compact:gap-2.5 max-compact:px-3;
     }
 
-    /* One white sheet. The grey ground was only there to make the white
-       panels on it read as panels, and there are no panels any more. */
+    /* A grey ground under white panels: each step is a sheet of its own,
+       so where one ends and the next begins is seen without reading. */
     .workspace {
-        @apply col-start-2 row-start-2 min-w-0 overflow-y-auto bg-surface
+        @apply col-start-2 row-start-2 min-w-0 overflow-y-auto bg-bg
                max-tablet:col-start-1;
     }
 
@@ -414,33 +414,28 @@
     .fresh-btn:disabled { @apply cursor-wait opacity-60; }
 
     /* ── sections ───────────────────────────────────────────────────
-       The page reads as one document: each step is a heading and what
-       follows it, and a hairline above is all that separates one from the
-       next. Nothing is boxed for the sake of grouping — only the things a
-       user operates (inputs, the sample table, the console) have edges.
+       Each section is a white panel on the grey ground, its head ruled off
+       from its body. A hairline between steps let them run together into
+       one long form; a panel makes each one a thing of its own, so where
+       one step ends and the next begins is seen before anything is read.
        The class names are the old card vocabulary, kept so the markup
        and the JS that builds parts of it did not have to move.          */
     .card {
-        @apply border-t border-edge-soft bg-transparent;
+        @apply rounded-xl border border-edge-soft bg-surface px-5
+               shadow-[0_1px_2px_rgb(13_17_23/.05)] max-compact:rounded-lg max-compact:px-3.5;
     }
-    /* A numbered step is a chapter, not a paragraph: a hairline alone let
-       the five run together into one long form. Each opens on a heavier
-       rule with air above it, so where one step ends and the next begins
-       is seen before anything is read. */
-    .card:has(.step-num) {
-        @apply mt-8 border-t-2 border-edge max-compact:mt-6;
-    }
+    .card:has(.step-num) { @apply mt-5 max-compact:mt-4; }
     .card:has(.step-num):first-child { @apply mt-0; }
     .card-head {
-        @apply flex flex-wrap items-center gap-3 pt-5 pb-3
-               max-compact:gap-2 max-compact:pt-4;
+        @apply flex flex-wrap items-center gap-3 border-b border-edge-soft pt-4 pb-3
+               max-compact:gap-2 max-compact:pt-3;
     }
     .card-title  { @apply text-[16px] font-semibold tracking-[-0.01em] text-ink; }
     .card-sub    { @apply font-mono text-[10px] text-ink-mid; }
     .card-actions{ @apply ml-auto flex flex-wrap items-center gap-1.5; }
     /* Indented under the title, past the step number, so the numbers form
        a margin of their own down the page. A phone cannot spare that. */
-    .card-body   { @apply pb-6 pl-10 max-compact:pl-8 max-compact:pb-5; }
+    .card-body   { @apply pt-4 pb-5 pl-10 max-compact:pl-0 max-compact:pb-4; }
     /* A section with no step number (runs, results) has no margin to
        indent past, so its list starts under its own title. */
     .card:not(:has(.step-num)) .card-body { @apply pl-0; }
@@ -605,7 +600,7 @@
        none of it rests on colour alone.                                 */
     :root { --steps-h: 3.5rem; }
     .steps-bar {
-        @apply sticky top-0 z-20 -mx-1 flex bg-surface px-1 py-2.5;
+        @apply sticky top-0 z-20 -mx-1 flex bg-bg px-1 py-2.5;
         height: var(--steps-h);
     }
     .chev {
@@ -685,6 +680,19 @@
     .btn-success:hover { @apply border-green bg-green text-white; }
     .btn-edit          { @apply hidden border-amber text-amber; }
     .btn-edit:hover    { @apply bg-amber text-white; }
+    /* Waiting on the server (a folder scan): a ring in place of the icon,
+       so a long answer reads as work going on rather than a page frozen. */
+    .btn.busy          { @apply cursor-progress opacity-90; }
+    .btn.busy > svg    { @apply hidden; }
+    .btn.busy::before {
+        content: '';
+        @apply size-2.5 shrink-0 animate-spin rounded-full border-[1.5px]
+               border-current border-t-transparent;
+    }
+    /* Slowed, not stopped: a still ring would say nothing is happening. */
+    @media (prefers-reduced-motion: reduce) {
+        .btn.busy::before { animation-duration: 2.5s; }
+    }
 
     /* ── fields ─────────────────────────────────────────────────── */
     .field-grid  { @apply grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-4; }
@@ -841,6 +849,20 @@
         @apply relative pl-3.5 font-mono text-[11px] text-red-deep;
     }
     .error-list ul li::before { content: '×'; @apply absolute left-0 text-red; }
+
+    /* ── samples with little data ──────────────────────────────── */
+    /* A warning, not an error: the sheet saves either way, so it is drawn in
+       the warning colour and never the error list's red. */
+    .thin-note { @apply mt-4 hidden border-l-2 border-warn py-1 pl-4; }
+    .thin-note.show { @apply block; }
+    .thin-note-header {
+        @apply mb-1.5 font-mono text-[10px] font-semibold uppercase
+               tracking-[0.5px] text-amber;
+    }
+    .thin-note ul { @apply flex list-none flex-wrap gap-x-4 gap-y-[3px] font-mono text-[11px] text-amber; }
+    .thin-note ul li span { @apply font-semibold; }
+    .thin-note-foot { @apply mt-1.5 text-[11px] text-ink-muted; }
+    table.samples tr.thin td:first-child input { @apply bg-warn-bg; }
 
     /* ── sample table ───────────────────────────────────────────── */
     .tbl-wrap {
@@ -1499,8 +1521,10 @@
     }
     .pinned-note[hidden] { @apply hidden; }
     .pinned-mark { @apply shrink-0 font-semibold text-accent; }
+    /* Each database is a box of its own, since each is installed (and
+       selected for a run) on its own. */
     .db-row {
-        @apply border-b border-edge-soft py-2.5 first:pt-0 last:border-b-0;
+        @apply mb-2 rounded-lg border border-edge-soft p-3 last:mb-0;
     }
     /* Wraps on a phone so the chip and a row's own install button drop
        beneath the name rather than pushing the card sideways. */
@@ -1560,14 +1584,8 @@
 
     .db-foot     { @apply mt-2 block break-all; }
 
-    /* Frozen, not greyed out as broken: an installed bundle is the good
-       state, so the button says so in green. */
     .db-card .btn[disabled] { @apply cursor-not-allowed opacity-45; }
     .db-card .btn[disabled]:hover { @apply border-accent-dim bg-accent-glow text-accent; }
-    .db-card .btn.db-installed,
-    .db-card .btn.db-installed:hover {
-        @apply border-green-dim bg-green-bg text-green opacity-100;
-    }
 
     .db-progress { @apply mt-2.5; }
     .db-bar {

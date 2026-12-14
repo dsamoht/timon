@@ -5,7 +5,6 @@ response the page is written against, and the status codes it branches on.
 The rules themselves are tested where they live.
 """
 
-import re
 from types import SimpleNamespace
 
 import pytest
@@ -41,18 +40,9 @@ def test_the_page_renders(client):
     assert client.get("/").status_code == 200
 
 
-def install_button(client) -> str:
-    html = client.get("/").get_data(as_text=True)
-    return re.search(r'<button[^>]*id="db-install-btn"[^>]*>', html, re.S).group(0)
-
-
-def test_the_install_button_is_offered_on_a_fresh_install(client):
-    assert "disabled" not in install_button(client)
-
-
-def test_the_install_button_is_frozen_once_the_databases_are_there(client, installed):
-    installed("kraken_db", "genomes_db")
-    assert "disabled" in install_button(client)
+def test_there_is_no_install_everything_button(client):
+    """Each database is installed by its own row's button."""
+    assert 'id="db-install-btn"' not in client.get("/").get_data(as_text=True)
 
 
 
@@ -113,7 +103,6 @@ def test_the_databases_are_listed_with_whether_the_run_can_start(client):
     body = client.get("/databases").get_json()
 
     assert body["ok"] is True
-    assert body["installed"] is False
     kraken = next(db for db in body["bundle"] if db["key"] == "kraken_db")
     assert kraken["present"] is False
     assert kraken["can_install"] is True, "a Kraken2 index is published, so it is offered"
@@ -132,9 +121,15 @@ def test_a_database_that_is_there_is_listed_as_installed(client, installed):
 
 def test_an_install_with_nothing_left_to_do_is_not_a_refusal(client, installed):
     installed("kraken_db", "genomes_db")
-    body = client.post("/databases/install").get_json()
+    body = client.post("/databases/install", data={"db": "kraken_db"}).get_json()
     assert body["ok"] is True
     assert body["busy"] is False
+
+
+def test_an_install_naming_no_database_is_refused(client):
+    response = client.post("/databases/install")
+    assert response.status_code == 400
+    assert response.get_json()["busy"] is False
 
 
 def test_an_install_that_can_start_nothing_says_why(client):
@@ -160,7 +155,7 @@ def test_the_build_the_page_picked_is_the_one_asked_for(client, monkeypatch):
                         lambda dbs=None, choices=None: asked.update(choices or {}) or [])
 
     body = client.post("/databases/install",
-                       data={"variant.kraken_db": "8GB"}).get_json()
+                       data={"db": "kraken_db", "variant.kraken_db": "8GB"}).get_json()
 
     assert asked == {"kraken_db": "8GB"}
     kraken = next(db for db in body["bundle"] if db["key"] == "kraken_db")

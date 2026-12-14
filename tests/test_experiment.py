@@ -405,6 +405,14 @@ def test_a_scan_reads_the_folder_it_is_given_and_not_the_input_folder(experiment
     assert [row["sample_id"] for row in scanned] == ["lake_B"]
 
 
+def test_a_scan_remembers_which_samples_had_little_data_until_the_next(experiment, reads):
+    reads("imports/barcode01/a.fastq.gz")
+    experiment.scan_folder()
+    assert list(experiment.thin_samples) == ["barcode01"]
+    experiment.scan_folder(str(reads("drive/empty.txt").parent))
+    assert experiment.thin_samples == {}
+
+
 def test_a_scan_is_a_suggestion_and_is_not_written(experiment, reads):
     reads("imports/lake_A.fastq.gz")
     experiment.scan_folder()

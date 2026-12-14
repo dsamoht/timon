@@ -1,5 +1,10 @@
 """Fetching a reference database, without fetching a reference database.
 
+A download is a process of its own, as it is for the user: ``start`` launches
+the worker and the tests read back the record it keeps, which is all another
+timon would have to go on. A test that has to reach inside the transfer
+(urllib replaced) runs a ``Download`` in this process instead.
+
 Every source timon declares is gigabytes over the network, so the suite
 declares its own and serves it from a ``file://`` URL: urllib treats one like
 any other, Content-Length and all, which is what lets the progress counters,
@@ -14,6 +19,10 @@ leaves the directory as it found it.
 
 import hashlib
 import io
+import json
+import os
+import subprocess
+import sys
 import tarfile
 
 import pytest
@@ -24,14 +33,10 @@ from timon.app.model import downloads
 
 @pytest.fixture(autouse=True)
 def db_root(tmp_path, monkeypatch):
-    """A reference data directory of this test's own, and an empty registry.
-
-    ``downloads.DOWNLOADS`` is module state, like the experiment is, so one
-    test's download would otherwise be another's "already going".
-    """
+    """A reference data directory of this test's own. The records are under
+    XDG_STATE_HOME, which conftest already gives each test its own of."""
     root = tmp_path / "reference"
     monkeypatch.setenv("TIMON_DB_DIR", str(root))
-    monkeypatch.setattr(downloads, "DOWNLOADS", {})
     return root
 
 
@@ -58,7 +63,7 @@ def served(tmp_path):
     return make
 
 
-def run(db: str) -> downloads.Download:
+def run(db: str) -> downloads.Tracked:
     """Start one and wait for it — the tests are about what it left behind."""
     download = downloads.start(db)
     download.wait(30)
@@ -322,10 +327,12 @@ def test_a_connection_that_closes_early_is_not_taken_for_the_whole_file(declare,
         def __exit__(self, *exc):
             return False
 
-    declare("https://example.invalid/index.k2d")
+    source = declare("https://example.invalid/index.k2d")
     monkeypatch.setattr(downloads.urllib.request, "urlopen",
                         lambda url, timeout: Short(b"x" * 40))
-    download = run("kraken_db")
+    download = downloads.Download(source)
+    download.start()
+    download.wait(30)
 
     assert download.state == downloads.FAILED
     assert "40 of 100" in download.error
@@ -366,10 +373,18 @@ def test_a_database_already_installed_is_never_downloaded_over(declare, served, 
     assert (db_root / "k2_test").read_bytes() == b"the one already there"
 
 
+def arriving(db: str = "kraken_db", pid: int | None = None) -> None:
+    """A record saying a download is arriving, written by a live process."""
+    pid = pid or os.getpid()
+    downloads._write(downloads._record(db), {
+        "db": db, "label": "Test index", "state": downloads.DOWNLOADING,
+        "done": 10, "total": 100, "pid": pid,
+        "proc_start": downloads.live.process_start(pid)})
+
+
 def test_one_download_per_database_at_a_time(declare, served):
     declare(served("index.k2d"))
-    going = downloads.Download(downloads.source("kraken_db"))
-    downloads.DOWNLOADS["kraken_db"] = going          # left in its starting state
+    arriving()
 
     assert downloads.busy() is True
     with pytest.raises(downloads.DownloadError):
@@ -420,7 +435,7 @@ def test_installing_fetches_what_is_missing_and_passes_over_what_is_there(
     for download in started:
         download.wait(30)
 
-    assert [d.source.db for d in started] == ["kraken_db"]
+    assert [d.db for d in started] == ["kraken_db"]
     assert downloads.bundle_missing() == []
 
 
@@ -438,11 +453,50 @@ def test_installing_what_is_all_there_is_nothing_to_do(installed):
 
 def test_stopping_with_no_database_named_stops_every_one_arriving(declare, served):
     declare(served("index.k2d"))
-    going = downloads.Download(downloads.source("kraken_db"))
-    downloads.DOWNLOADS["kraken_db"] = going
+    arriving()
 
     assert downloads.cancel() is True
-    assert going._cancel.is_set()
+    assert downloads._flag("kraken_db").exists()
+
+
+# ── outliving timon ──────────────────────────────────────────────────────────
+
+def test_a_download_is_a_process_of_its_own_that_any_timon_can_read(declare, served):
+    """Nothing about it is held in the process that started it: what the
+    page shows is read back from the record, as another timon would."""
+    declare(served("index.k2d"))
+    started = downloads.start("kraken_db")
+    assert started.data["pid"] != os.getpid()
+    started.wait(30)
+
+    seen = downloads.current("kraken_db")
+    assert seen.state == downloads.DONE
+    assert json.loads(downloads._record("kraken_db").read_text())["state"] == downloads.DONE
+
+
+def test_a_download_whose_worker_died_is_closed_off_as_failed(declare, served):
+    """Killed outright, it never wrote its last word: the first reader does."""
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    arriving(pid=worker.pid)
+    assert downloads.busy() is True
+
+    worker.kill()
+    worker.wait()
+
+    seen = downloads.current("kraken_db")
+    assert seen.state == downloads.FAILED
+    assert "stopped before it finished" in seen.error
+    assert downloads.busy() is False
+
+
+def test_a_dead_worker_someone_asked_to_stop_was_stopped(declare, served):
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    arriving(pid=worker.pid)
+    assert downloads.cancel("kraken_db") is True
+    worker.kill()
+    worker.wait()
+
+    assert downloads.current("kraken_db").state == downloads.CANCELLED
 
 
 # ── a database built in a container ──────────────────────────────────────────

@@ -23,7 +23,7 @@ from timon import paths                                 # noqa: E402
 from timon.app import create_app                        # noqa: E402
 from timon.app.config import PIPELINES, Config          # noqa: E402
 from timon.app import model                             # noqa: E402
-from timon.app.model import Container, Engine, downloads  # noqa: E402
+from timon.app.model import Container, Engine  # noqa: E402
 from timon.app.model.experiment import Experiment       # noqa: E402
 
 
@@ -58,9 +58,6 @@ def clean_environment(monkeypatch, tmp_path):
     """
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("TIMON_DB_DIR", str(tmp_path / "databases"))
-    # What is being fetched is module state, like the experiment is, so one
-    # test's download would otherwise be the next one's "already going".
-    monkeypatch.setattr(downloads, "DOWNLOADS", {})
     for name in (paths.GENOMES_DB_ENV, "TIMON_NEXTFLOW",
                  "TIMON_PROFILE", "KRAKEN_DB", "GTDBTK_DB", "GENOMAD_DB", "INPUT_DIR",
                  "OUTPUT_DIR",

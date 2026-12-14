@@ -83,13 +83,33 @@ def test_a_missing_input_folder_is_not_an_error(tmp_path):
 
 
 def test_a_barcode_directory_is_one_sample_named_by_its_folder(tmp_path):
-    make(tmp_path, "barcode01/FAX123_pass_barcode01_0.fastq.gz",
-                   "barcode01/FAX123_pass_barcode01_1.fastq.gz")
+    """And by nothing else: the flow cell and the run id are the same for
+    every sample of a run, and only clutter the sheet."""
+    make(tmp_path, "barcode01/FAX12345_pass_barcode01_a1b2c3d4_0.fastq.gz",
+                   "barcode01/FAX12345_pass_barcode01_a1b2c3d4_1.fastq.gz")
     found = detect_samples_files(str(tmp_path))
-    assert len(found) == 1
-    (name, value), = found.items()
-    assert "barcode01" in name
-    assert value == str(tmp_path / "barcode01")
+    assert found == {"barcode01": str(tmp_path / "barcode01")}
+
+
+def test_loose_minknow_files_are_named_by_their_barcode(tmp_path):
+    make(tmp_path, "FAX12345_pass_barcode07_a1b2c3d4_0.fastq.gz",
+                   "FAX12345_pass_barcode07_a1b2c3d4_1.fastq.gz",
+                   "FAX12345_pass_unclassified_a1b2c3d4_0.fastq.gz")
+    assert sorted(detect_samples_files(str(tmp_path))) == ["barcode07", "unclassified"]
+
+
+def test_a_name_a_person_chose_is_not_cut_down_to_its_barcode(tmp_path):
+    make(tmp_path, "soil_barcode12_0.fastq.gz", "soil_barcode12_1.fastq.gz")
+    assert list(detect_samples_files(str(tmp_path))) == ["soil_barcode12"]
+
+
+def test_the_same_barcode_from_two_runs_is_two_samples(tmp_path):
+    """Named by the barcode alone they would be merged into one sample."""
+    make(tmp_path, "run1/barcode01/a_0.fastq.gz", "run2/barcode01/b_0.fastq.gz",
+                   "run2/barcode02/c_0.fastq.gz")
+    found = detect_samples_files(str(tmp_path))
+    assert sorted(found) == ["barcode02", "run1_barcode01", "run2_barcode01"]
+    assert found["run1_barcode01"].endswith("a_0.fastq.gz")
 
 
 def test_a_barcode_with_only_empty_reads_is_ignored(tmp_path):
@@ -148,6 +168,45 @@ def test_every_path_the_scan_reports_can_be_opened(tmp_path):
     make(tmp_path, "lake_A.fastq.gz", "barcode01/x_0.fastq.gz", "barcode01/x_1.fastq.gz")
     for value in detect_samples_files(str(tmp_path)).values():
         assert os.path.exists(value)
+
+
+
+def test_a_scan_opens_each_read_file_once(tmp_path, monkeypatch):
+    """Opening is what makes a scan slow on a big run or a slow drive, and a
+    folder standing for a sample used to be checked by opening its files
+    again, and every file beside it, once per sample."""
+    from timon.app.model import samples
+    for s in ("A", "B", "C"):
+        make(tmp_path, f"lake_{s}_1.fastq.gz", f"lake_{s}_2.fastq.gz")
+    make(tmp_path, "barcode01/x_0.fastq.gz", "barcode01/x_1.fastq.gz")
+    opened = []
+    real = samples.holds_data
+    monkeypatch.setattr(samples, "holds_data", lambda p: opened.append(p) or real(p))
+    found = detect_samples_files(str(tmp_path))
+    assert sorted(found) == ["barcode01", "lake_A", "lake_B", "lake_C"]
+    assert found["barcode01"] == str(tmp_path / "barcode01")
+    assert len(opened) == len(set(opened)) == 8
+
+def test_a_sample_far_smaller_than_the_others_is_called_thin(tmp_path, monkeypatch):
+    from timon.app.model import samples
+    monkeypatch.setattr(samples, "THIN_BYTES", 0)
+    make(tmp_path, "barcode01/a.fastq.gz", "barcode02/b.fastq.gz", reads=2000)
+    make(tmp_path, "barcode03/c.fastq.gz", reads=1)
+    found = samples.scan(str(tmp_path))
+    assert list(samples.thin(found)) == ["barcode03"]
+
+
+def test_a_sample_under_a_megabyte_is_thin_whatever_the_others(tmp_path):
+    from timon.app.model import samples
+    make(tmp_path, "barcode01/a.fastq.gz", "barcode02/b.fastq.gz")
+    assert sorted(samples.thin(samples.scan(str(tmp_path)))) == ["barcode01", "barcode02"]
+
+
+def test_a_run_of_even_samples_has_none_thin(tmp_path, monkeypatch):
+    from timon.app.model import samples
+    monkeypatch.setattr(samples, "THIN_BYTES", 0)
+    make(tmp_path, "barcode01/a.fastq.gz", "barcode02/b.fastq.gz", reads=50)
+    assert samples.thin(samples.scan(str(tmp_path))) == {}
 
 
 # ── importing a sheet someone already has ────────────────────────────────────

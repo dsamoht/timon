@@ -356,11 +356,11 @@ def param_sections(experiment: model.Experiment) -> list[dict]:
 
 # ── the databases ────────────────────────────────────────────────────────────
 #
-# Two questions meet in one card. Whether the bundle is installed is asked of
-# the machine, once for every run — it is what the install button is frozen
-# by. Whether *this* run has what it reads is asked of the experiment, and
-# only adds a line when the answer is a database outside the bundle (GTDB-Tk,
-# for a mag-ont run that classifies its bins) or when the run is being held back.
+# Two questions meet in one card. Whether the bundle (Kraken2, the genome
+# set) is installed is asked of the machine, once for every run. Whether
+# *this* run has what it reads is asked of the experiment, which is what
+# matters for a database outside the bundle (GTDB-Tk, for a mag-ont run that
+# classifies its bins). Either way each row is installed by its own button.
 
 def size_of(done: int, total: int) -> str:
     """How far along a download is, in the units a file manager would use."""
@@ -534,8 +534,6 @@ def databases_view(experiment: model.Experiment,
 
     # Only what this pipeline reads: isolate-wf touches neither Kraken2 nor the
     # genome set, and rows for them would be a download offered to nobody.
-    # The bundle is still installed whole by its button — the pipelines that
-    # read one of the two read both.
     bundle_missing = model.downloads.bundle_missing()
     bundle = [{**database_view(key, key not in bundle_missing,
                                REFERENCE_DATA[key].locate(), chosen.get(key, "")),
@@ -556,11 +554,6 @@ def databases_view(experiment: model.Experiment,
              for key in declared if key not in DATABASE_BUNDLE]
 
     return {
-        # What freezes the button: nothing in the bundle is left to fetch.
-        "installed":   not bundle_missing,
-        # Whether there is a bundle button at all: not for a pipeline that
-        # reads nothing in it.
-        "offers_bundle": bool(bundle),
         # What the step marker says: this run has everything it reads.
         # Never before a workflow is chosen: there is nothing yet to be done.
         "chosen":      experiment.chosen,
@@ -568,10 +561,10 @@ def databases_view(experiment: model.Experiment,
         "bundle":      bundle,
         "extra":       extra,
         "missing":     missing,
-        "can_install": any(row["can_install"] for row in bundle),
         "root":        display_path(db_root()),
-        # What tells the page to keep asking: a download only exists in this
-        # process, so the page learns it has finished by looking again.
+        # What tells the page to keep asking: a download reports through its
+        # record, not to this process, so the page learns it has finished by
+        # looking again.
         "busy":        model.downloads.busy(),
     }
 
@@ -946,6 +939,13 @@ KIND_GLYPHS = {
 }
 
 
+def thin_view(thin: dict[str, int]) -> list[dict]:
+    """The samples a scan found little data for, smallest first, each with
+    its size as a person reads it."""
+    return [{"name": name, "size": size_label(size)}
+            for name, size in sorted(thin.items(), key=lambda kv: kv[1])]
+
+
 def size_label(size) -> str:
     """A file size as a person reads it. Blank when there is nothing to say."""
     if size is None:
@@ -1008,8 +1008,6 @@ def fresh_line(step: str, detail=None) -> str:
         return f"[fresh start] stopping {name}\n"
     if step == "containers":
         return f"[fresh start] removing {detail} leftover container{'s' * (detail != 1)}\n"
-    if step == "downloads":
-        return "[fresh start] cancelling downloads\n"
     return f"[fresh start] {step}\n"
 
 
