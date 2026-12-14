@@ -9,14 +9,16 @@ and to this timon, and nothing else:
   it — the same machine-wide question the run button asks (``live.running``);
 - the containers still working in its work folder, which a nextflow killed
   outright leaves behind holding the machine;
-- this timon's own folder-check and database-build containers, and its
-  downloads;
+- this timon's own folder-check containers;
 - what this process remembers about the engines, so they are asked again;
 - the configuration, back to an empty form.
 
 The timon process itself keeps serving, so the page that asked can simply
 reload. Runs in *other* workspaces are not touched: a fresh start here is no
-reason to end hours of someone else's compute.
+reason to end hours of someone else's compute. Nor are database
+downloads, or the containers building one: a database is the machine's, not
+the workspace's, and a download is a process of its own that outlives timon
+on purpose (see ``downloads``).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from . import downloads, live, nextflow
+from . import live, nextflow
 
 # Shorter than the stop button's: nextflow is still asked first, so a
 # healthy one takes its tasks down, but a fresh start is usually for one
@@ -43,7 +45,6 @@ class Report:
     runs: list[str] = field(default_factory=list)        # exp ids stopped
     stuck: list[str] = field(default_factory=list)       # exp ids still alive
     containers: int = 0
-    downloads: bool = False
 
 
 def _under(path: str, root: str) -> bool:
@@ -83,7 +84,7 @@ def leftover_containers(work_dir: str) -> list[str]:
     for line in described.splitlines():
         head, *sources = line.split("\t")
         cid, _, name = head.partition(" ")
-        if name.lstrip("/").startswith(("timon-mount-check-", downloads.BUILD_PREFIX)) or any(
+        if name.lstrip("/").startswith("timon-mount-check-") or any(
                 _under(source, root) for source in sources if source):
             found.append(cid)
     return found
@@ -95,8 +96,8 @@ def fresh_start(experiment,
 
     Blocking — up to twenty seconds a run that will not stop — so it is run
     off the request. ``say`` is told each step as it begins — a key and what
-    it is about (``"run"`` and the run, ``"containers"`` and how many,
-    ``"downloads"``) — which the view words for the console.
+    it is about (``"run"`` and the run, ``"containers"`` and how many) —
+    which the view words for the console.
     """
     report = Report()
     mine = nextflow.RUN.entry
@@ -114,10 +115,6 @@ def fresh_start(experiment,
         say("containers", len(containers))
         _docker("rm", "-f", *containers)
         report.containers = len(containers)
-
-    if downloads.busy():
-        say("downloads", None)
-        report.downloads = downloads.cancel()
 
     # Asked again from nothing: a daemon restarted, a permission given.
     nextflow._daemon_answers.clear()

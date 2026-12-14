@@ -242,8 +242,9 @@
                 <!-- 2. Databases. Installed once, into timon's own
                      data directory, and found there by every pipeline. Second, because
                      which ones a run reads depends on the workflow chosen above; a
-                     run that reads a missing one cannot start, and once they
-                     are all there the button is frozen. Everything in it is
+                     run that reads a missing one cannot start. Each row has its
+                     own install button, so what is fetched is chosen one
+                     database at a time. Everything in it is
                      drawn from presenters.databases_view. Not a .section: a
                      download goes on while a run locks the page, and has to
                      stay stoppable. -->
@@ -251,12 +252,6 @@
                     <div class="card-head">
                         <div class="step-num {{ 'done' if databases.done }}" id="db-step">2</div>
                         <span class="card-title" id="db-title">Databases</span>
-                        <div class="card-actions">
-                            <button type="button" class="btn btn-primary" id="db-install-btn"
-                                    onclick="dbInstall()" {{ 'hidden' if not databases.offers_bundle }}
-                                    {{ 'disabled' if databases.installed or not databases.can_install }}>
-                                {{ 'installed' if databases.installed else 'install databases' }}</button>
-                        </div>
                     </div>
                     <div class="card-body">
                         <p class="pick-first">Choose a workflow above first.</p>
@@ -345,7 +340,7 @@
                                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                                     <path d="M2 4h12v10H2z"/><path d="M5 4V2h6v2"/>
                                 </svg>
-                                scan folder
+                                <span id="scan-label">scan folder</span>
                             </button>
                             <!-- A sheet the user already has: chosen here, or
                                  dropped anywhere on the table. Read by the
@@ -406,6 +401,13 @@
                                         {% endfor %}
                                     </tbody>
                                 </table>
+                            </div>
+
+                            <!-- Samples the scan found little data for: said, never removed -->
+                            <div class="thin-note" id="sample-thin">
+                                <div class="thin-note-header">too few data in <span id="sample-thin-count"></span></div>
+                                <ul id="sample-thin-list"></ul>
+                                <p class="thin-note-foot">Remove the row if it should not be run.</p>
                             </div>
 
                             <!-- Sample sheet validation errors -->
@@ -846,11 +848,33 @@
         return `<tr>${cells}<td><button type="button" class="del-btn" onclick="delRow(this)">×</button></td></tr>`;
     }
 
-    function rebuildTable(cols, rows = []) {
+    // `thin` is what a scan said about the rows it found ({name, size}); any
+    // other rebuild has nothing to say, so the note goes with the old rows.
+    function rebuildTable(cols, rows = [], thin = []) {
         let hdr = cols.map(c => `<th tabindex="0" data-tip="${fbEscape(activeColHelp[c] || '')}">${fbEscape(c)}</th>`).join('') + '<th style="width:32px;"></th>';
         document.getElementById('sample-thead').innerHTML = `<tr>${hdr}</tr>`;
         document.getElementById('sample-tbody').innerHTML = rows.map(r => buildRow(cols, r)).join('');
+        const names = new Set(thin.map(t => t.name));
+        document.querySelectorAll('#sample-tbody tr').forEach((tr, i) => {
+            const name = rows[i] && rows[i][cols[0]];
+            if (names.has(name)) { tr.classList.add('thin'); tr.dataset.thin = name; }
+        });
+        document.getElementById('sample-thin-list').innerHTML = thin.map(t =>
+            `<li data-thin="${fbEscape(t.name)}"><span>${fbEscape(t.name)}</span> ${fbEscape(t.size)}</li>`).join('');
+        thinSync();
         updateRowCount();
+    }
+
+    // The note lists only rows still in the table: removing one is the answer
+    // to it, and a note naming a row that is gone would say otherwise.
+    function thinSync() {
+        const left = new Set([...document.querySelectorAll('#sample-tbody tr.thin')].map(tr => tr.dataset.thin));
+        document.querySelectorAll('#sample-thin-list li').forEach(li => {
+            if (!left.has(li.dataset.thin)) li.remove();
+        });
+        document.getElementById('sample-thin-count').textContent =
+            left.size === 1 ? '1 sample' : `${left.size} samples`;
+        document.getElementById('sample-thin').classList.toggle('show', left.size > 0);
     }
 
     // ── Lock / unlock section forms ──────────────────────────────
@@ -1165,7 +1189,15 @@
 
     // keepWidth: the clear button, mid-run, leaves the width the run was
     // drawn for. A new log being read from its start sets its own.
+    // The run whose end the console has already printed. A run's end reaches
+    // the page twice — once from the run finishing, once from the log being
+    // watched to its last line — and both are needed, since either can be
+    // the one a page hears; the console says it once. A cleared console has
+    // printed nothing.
+    let endShown = '';
+
     function termClear(keepWidth) {
+        endShown = '';
         termEl().innerHTML = '';
         term.row = term.col = term.floor = 0;
         term.sgr = sgrReset();
@@ -1831,6 +1863,7 @@
 
     function delRow(btn) {
         btn.closest('tr').remove();
+        thinSync();
         updateRowCount();
     }
 
@@ -1859,7 +1892,23 @@
     // else the input folder, else the workspace — whichever still opens.
     let lastScanned = '';
 
+    // A scan opens every read file it finds, which on a big run or a slow
+    // drive takes a while. Both buttons that started it say so until it
+    // answers, and neither can start a second one meanwhile.
+    let scanning = false;
+
+    function setScanning(on) {
+        scanning = on;
+        const btn = document.getElementById('scan-btn');
+        btn.classList.toggle('busy', on);
+        btn.disabled = on;
+        document.getElementById('scan-label').textContent = on ? 'scanning…' : 'scan folder';
+        fbSync();
+    }
+
     function scanFolder(path) {
+        if (scanning) return;
+        setScanning(true);
         fetch('/refresh_sample_sheet?path=' + encodeURIComponent(path))
             .then(r => r.json())
             .then(data => {
@@ -1867,11 +1916,13 @@
                 lastScanned = path;
                 closeBrowser();
                 activeCols = data.columns;
-                rebuildTable(data.columns, data.rows);
+                rebuildTable(data.columns, data.rows, data.thin || []);
                 clearErrors('sample-error-list', 'sample-errors');
-                toast(`${data.rows.length} sample(s) detected — review then save`);
+                const thinNote = data.thin && data.thin.length ? `, ${data.thin.length} with too few data` : '';
+                toast(`${data.rows.length} sample(s) detected${thinNote} — review then save`);
             })
-            .catch(() => toast('scan failed', 'err'));
+            .catch(() => toast('scan failed', 'err'))
+            .finally(() => setScanning(false));
     }
 
     function importSheet(file) {
@@ -2276,6 +2327,9 @@
             choice.textContent = e ? e.name
                 : fb.dir ? 'this folder: ' + fb.dir.crumbs[fb.dir.crumbs.length - 1].name : '';
         }
+        const busy = scanning && fb.onPick === scanFolder;
+        use.classList.toggle('busy', busy);
+        if (busy) { use.textContent = 'scanning…'; use.disabled = true; }
     }
 
     function fbRemember(folder) {
@@ -2322,7 +2376,7 @@
         fbRemember(e ? fb.dir.path : (fb.dir.parent || fb.dir.path));
         // The scan is handed the folder itself; it closes the browser once
         // the scan has answered, so a refusal leaves the user where they were.
-        if (fb.onPick) { fb.onPick(path); return; }
+        if (fb.onPick) { if (!scanning) fb.onPick(path); return; }
         if (fb.input) fbApply(path, e && !e.dir ? 'file' : 'folder');
     }
 
@@ -2465,13 +2519,12 @@
     // some gigabytes, unpack them, point the pipeline at what came out.
     // The server does all of it (model/downloads.py) and lands each one
     // where timon looks, so nothing has to be pointed anywhere afterwards;
-    // this half says what is there, offers the one button, and asks again
-    // while something is arriving.
+    // this half says what is there, offers a button per database, and asks
+    // again while something is arriving.
     //
-    // It asks rather than being told because a download belongs to the
-    // timon process and not to the machine — unlike a run, there is
-    // nothing here that outlives the server, so there is nothing for a
-    // socket to recover.
+    // It asks rather than being told because a download is a process of
+    // its own that only writes down how far it has got; any timon, this
+    // one or one started later, reads the same record.
 
     let dbView = {{ databases | tojson }};
     let dbTimer = null;
@@ -2513,15 +2566,7 @@
 
     function dbPaint() {
         const v = dbView;
-        const btn = dbEl('db-install-btn');
-        const busy = (v.bundle || []).some(db => db.download && db.download.running);
-        // Frozen once there is nothing left to install: a second press
-        // would have nothing to do, and the bundle is installed once.
-        btn.disabled = v.installed || busy || !v.can_install;
-        btn.textContent = v.installed ? 'installed' : busy ? 'installing…' : 'install databases';
-        btn.classList.toggle('db-installed', !!v.installed);
-        // No button for a pipeline that reads nothing in the bundle.
-        btn.hidden = !v.offers_bundle;
+        dbDeselectMissing(v);
 
         // Done when nothing this run reads is missing: a database whose step
         // the form, as it stands, skips is no reason to wait. Read off the
@@ -2549,7 +2594,7 @@
         // Nothing left to say once everything is there.
         foot.textContent = dbRows(v).every(db => db.present)
             ? ''
-            : 'Downloads stop if timon quits.';
+            : 'Downloads keep going if timon quits; reopen it to see how far they got.';
         foot.hidden = !foot.textContent;
     }
 
@@ -2574,9 +2619,31 @@
         const locked = document.getElementById('config-form').classList.contains('form-locked');
         return {
             needed,
+            // Only an installed database can be selected for a run: a box
+            // ticked over a missing one would only hold the run back.
             box: { checked: input.checked === t.on && !off.has(t.param),
-                   disabled: locked || !others || off.has(t.param) },
+                   disabled: locked || !db.present || !others || off.has(t.param) },
         };
+    }
+
+    // A step whose database is not installed is switched off in the form,
+    // so a run is never configured to read something that is not there —
+    // a pipeline whose default reads one (mag-ont classifies with GTDB-Tk)
+    // starts with that step off until its database arrives. Only while the
+    // form can be edited: a saved or reopened run is left as it was, and
+    // the server's NO_DATABASES still says what is wrong with it.
+    function dbDeselectMissing(v) {
+        const form = document.getElementById('config-form');
+        if (!form || form.classList.contains('form-locked')) return;
+        dbRows(v).forEach(db => {
+            const t = db.toggle;
+            const input = !db.present && t &&
+                document.querySelector(`#params-area [name="${t.param}"]`);
+            if (input && input.checked === t.on) {
+                input.checked = !t.on;
+                input.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+        });
     }
 
     // Ticks the form's own box: the form is still what is saved and run.
@@ -2597,8 +2664,6 @@
                    : !step.needed ? '<span class="db-chip">missing</span>'
                    : '<span class="db-chip bad">missing</span>';
         const size = db.size ? `<span class="db-size">${fbEscape(db.size)}</span>` : '';
-        // A database outside the bundle (GTDB-Tk) is fetched on its own,
-        // offered because this pipeline can read it.
         // The step this database is read by, switched on and off right here.
         const toggle = !step.box ? '' :
             `<label class="db-step${!db.present && step.needed ? ' warn' : ''}">
@@ -2607,10 +2672,13 @@
                         onchange="dbToggle('${db.key}', this.checked)">
                  ${fbEscape(db.used_for || db.toggle.param)}
              </label>`;
-        const own = dbView.bundle.some(d => d.key === db.key) ? '' :
+        // Every database is installed by its own button; none once it is
+        // there, since the chip already says so and a press would do nothing.
+        const running = db.download && db.download.running;
+        const own = db.present ? '' :
             `<button type="button" class="btn btn-primary db-row-btn"
                      onclick="dbInstall('${db.key}')"
-                     ${db.can_install ? '' : 'disabled'}>install</button>`;
+                     ${db.can_install && !running ? '' : 'disabled'}>${running ? 'installing…' : 'install'}</button>`;
         return `<div class="db-row" data-db="${fbEscape(db.key)}">
                     <div class="db-row-head">
                         <span class="db-name">${fbEscape(db.label)}</span>
@@ -2708,8 +2776,7 @@
         if ('can_start' in data) setRunReady(data.can_start);
     }
 
-    // No key is the install button: the bundle. A key is one database
-    // outside it that this run reads.
+    // One database, by its row's button.
     function dbInstall(key) {
         dbPost('/databases/install', key)
             .then(({ ok, data }) => {
@@ -2784,6 +2851,7 @@
     }
 
     function lockApp(run) {
+        endShown = '';
         setWheelRunning(true);
         termEl().classList.add('running');
         document.querySelector('.shell').classList.add('app-locked');
@@ -2812,8 +2880,11 @@
             return;
         }
         setRunBtnState('▶', 'run again', 'Run analysis again');
-        termLine(`── ${ended.id} ${ended.status.label} ──`,
-                 ended.status.tone === 'ok' ? 't-green' : 't-red');
+        if (endShown !== ended.id) {
+            endShown = ended.id;
+            termLine(`── ${ended.id} ${ended.status.label} ──`,
+                     ended.status.tone === 'ok' ? 't-green' : 't-red');
+        }
         termState(`${ended.status.glyph} ${ended.status.label}`,
                   TONE_COLOR[ended.status.tone]);
     }

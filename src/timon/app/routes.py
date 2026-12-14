@@ -165,9 +165,10 @@ def refresh_sample_sheet():
         return jsonify(presenters.permission_view(exc.path)), 403
     if folder is not None and not folder.is_dir():
         return jsonify({"ok": False, "error": f"not a folder: {folder}"}), 404
-    return jsonify({"ok": True,
-                    "rows": experiment.scan_folder(str(folder) if folder else None),
-                    "columns": experiment.pipeline["columns"]})
+    rows = experiment.scan_folder(str(folder) if folder else None)
+    return jsonify({"ok": True, "rows": rows,
+                    "columns": experiment.pipeline["columns"],
+                    "thin": presenters.thin_view(experiment.thin_samples)})
 
 
 # ── reference databases ──────────────────────────────────────────────────────
@@ -178,9 +179,10 @@ def refresh_sample_sheet():
 # what is happening to it — and whether the run can start, because a database
 # arriving is one of the things that lets it.
 #
-# There is no route that reports progress on its own. A download lives in this
-# process and dies with it, so the page learns how far along it is by asking
-# again — the same way it learns everything else here. Nothing has to be done
+# There is no route that reports progress on its own. A download is a process
+# of its own that keeps a record of how far it has got (model/downloads.py),
+# so the page learns that by asking again — and a timon started while one is
+# arriving answers exactly as the one that started it would. Nothing has to be done
 # when one finishes: it lands where timon looks, and the next ask finds it.
 
 def _chosen() -> dict[str, str]:
@@ -234,11 +236,13 @@ def databases():
 
 @app.route("/databases/install", methods=["POST"])
 def databases_install():
-    # No database named is the install button: the bundle. One named is a
-    # database outside it that this run reads.
+    # Every database is installed by its own row's button, so one is always
+    # named: a request naming none asks for nothing.
     named = request.form.getlist("db")
+    if not named:
+        return jsonify({"ok": False, "error": "no database named", **_databases()}), 400
     try:
-        model.downloads.install(named or None, _chosen())
+        model.downloads.install(named, _chosen())
     except model.DownloadError as exc:
         # Nothing was started, for reasons that are answers rather than
         # faults, so the current state goes back with them.

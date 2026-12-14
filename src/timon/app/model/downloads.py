@@ -15,23 +15,34 @@ pipeline comes to be pointed at it: nothing has to be told where it went.
 Which databases a run is missing is the experiment's answer, and how a
 half-finished download is worded is the presenter's.
 
-**A download is not a run.** It is held in this process and dies with it: an
-interrupted one leaves a ``.part`` file that the next attempt overwrites, and
-nothing is written where timon looks until the whole file is there and, if it
-is an archive, has been unpacked. So a database that exists is a database that
-is complete, and quitting timon halfway through can leave a partial one behind
-but never a broken one. That is also why nothing here writes to
-``paths.state_root()`` the way a workflow does — there is nothing for another
-timon to find.
+**A download outlives the timon that started it.** Each one is a process of
+its own (``_main``, see ``WORKER``), launched in a session of its
+own as nextflow is, because a database is gigabytes and the page that asked
+for it is not worth losing them for. What it is doing is a record under
+``paths.state_root()/downloads``, which the worker rewrites as it goes and any
+timon reads — so a timon started later, or in another folder, shows the same
+download arriving rather than offering to start it again. Whether the worker
+is really still there is asked of the operating system the way ``live`` asks
+about a run (its pid *and* when it started), and a record left by one that
+died is closed off as failed the first time it is read.
+
+Nothing is written where timon looks until the whole file is there and, if it
+is an archive, has been unpacked: bytes go to a ``.part`` file and the rename
+into ``db_root()`` is the last thing that happens. So a database that exists is
+a database that is complete, and recognising one needs nothing from the
+download — the timon that sees it is whichever one looks next.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import json
 import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -39,8 +50,9 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...paths import REFERENCE_DATA, db_root
+from ...paths import REFERENCE_DATA, db_root, state_root
 from ..config import DATABASE_BUNDLE, DB_SOURCES
+from . import live
 
 # Big enough that the loop is not the bottleneck on a fast link, small enough
 # that a cancel is acted on promptly: the flag is only read between chunks.
@@ -59,8 +71,8 @@ LIVE_STATES = (DOWNLOADING, UNPACKING)
 
 # A database built by its own tool in a container (``image`` in DB_SOURCES)
 # is built into a folder of this name inside the staging directory, which is
-# the only thing bound into the container. Named so fresh.py can find the
-# container by name if timon is gone before it is.
+# the only thing bound into the container. Named so the worker can take the
+# container down by name when it is stopped.
 BUILD_PREFIX = "timon-db-"
 BUILD_MOUNT  = "/timon-db"
 # How often a build's staging folder is measured for the page's byte count,
@@ -69,6 +81,10 @@ BUILD_POLL = 2.0
 # The engines a build can be run with, as nextflow profiles: what runs
 # containers locally and takes a docker image.
 BUILD_ENGINES = ("docker", "singularity", "apptainer")
+# How often the worker rewrites its record while bytes arrive: often enough
+# for a progress bar the page polls each second, rarely enough that writing
+# it costs nothing beside the download.
+PUBLISH_EVERY = 0.5
 
 
 class DownloadError(Exception):
@@ -173,9 +189,9 @@ def refusal(db: str, variant: str | None = None) -> str:
     src = source(db, variant)
     if src is None:
         return f"there is no {reference.label} build called {variant!r}"
-    going = DOWNLOADS.get(db)
+    going = current(db)
     if going is not None and going.running:
-        return f"{going.source.label} is already downloading"
+        return f"{going.label} is already downloading"
     # Asked of the database and not of this build: any build of it is the
     # database, and a second one would be gigabytes for a file timon would
     # not even look at (paths.py takes the first that is there).
@@ -224,7 +240,8 @@ class Download:
     of date.
     """
 
-    def __init__(self, src: Source):
+    def __init__(self, src: Source, engine: dict | None = None,
+                 record: Path | None = None):
         self.source = src
         self.state  = DOWNLOADING
         self.done   = 0
@@ -233,6 +250,20 @@ class Download:
         self.total  = 0
         self.error  = ""
         self.path   = ""
+        # The engine a build runs in, as plain facts: decided by the timon
+        # that launched it, since the worker is a process with no page and
+        # nothing to ask (see _spec).
+        if engine is None and src.image:
+            found = _engine()
+            engine = {"profile": found.profile, "path": found.path}
+        self.engine = engine or {}
+        # Where this download says what it is doing, for every timon to read.
+        # None for one run inside the asking process (the suite's).
+        self.record = record
+        # When the worker started, as ps says it: what tells this process
+        # from a later one handed the same pid (live.alive). Set by _work.
+        self.proc_start = ""
+        self._published = 0.0
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -264,6 +295,29 @@ class Download:
         """Ask it to stop. Read between chunks, so it takes effect at once."""
         self._cancel.set()
 
+    def _cancelled(self) -> bool:
+        """Asked to stop, here or by another timon through the flag file.
+
+        A file and not a signal: a flag can be left before the worker has
+        even started listening, and is read the next time it looks.
+        """
+        if self._cancel.is_set():
+            return True
+        if self.record is not None and _flag(self.source.db).exists():
+            self._cancel.set()
+        return self._cancel.is_set()
+
+    def _publish(self, force: bool = False) -> None:
+        """Rewrite the record, at most every PUBLISH_EVERY unless it matters."""
+        if self.record is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._published < PUBLISH_EVERY:
+            return
+        self._published = now
+        _write(self.record, {**self.snapshot(), "pid": os.getpid(),
+                             "proc_start": self.proc_start})
+
     def wait(self, timeout: float | None = None) -> None:
         """Block until it is over — for the tests, and for nothing else."""
         if self._thread is not None:
@@ -276,6 +330,14 @@ class Download:
         self._thread.start()
 
     def _run(self) -> None:
+        try:
+            self._work()
+        finally:
+            # The last word is always written, whatever ended it: a record
+            # left saying "downloading" is read as a worker that died.
+            self._publish(force=True)
+
+    def _work(self) -> None:
         dest    = self.source.destination()
         part    = dest.with_name(dest.name + ".part")
         staging = dest.with_name("." + dest.name + ".unpack")
@@ -285,7 +347,7 @@ class Download:
                 self._build(dest, staging)
             else:
                 self._fetch(part)
-            if self._cancel.is_set():
+            if self._cancelled():
                 self._clean(part, staging)
                 self.state = CANCELLED
                 return
@@ -317,7 +379,7 @@ class Download:
         with urllib.request.urlopen(self.source.url, timeout=TIMEOUT) as response:
             self.total = int(response.headers.get("Content-Length") or 0)
             with open(part, "wb") as out:
-                while not self._cancel.is_set():
+                while not self._cancelled():
                     chunk = response.read(CHUNK)
                     if not chunk:
                         break
@@ -325,7 +387,8 @@ class Download:
                     if digest is not None:
                         digest.update(chunk)
                     self.done += len(chunk)
-        if self._cancel.is_set():
+                    self._publish()
+        if self._cancelled():
             return
         # A connection that closes early ends the loop exactly as the end of
         # the file does; only the count can tell the two apart.
@@ -349,13 +412,13 @@ class Download:
             out=shlex.quote(out),
             cmd=" ".join(shlex.quote(part.replace("{out}", out))
                          for part in self.source.command))
-        engine = _engine()
-        if engine.profile == "docker":
-            return [engine.path, "run", "--rm", "--name", name,
+        engine = self.engine
+        if engine["profile"] == "docker":
+            return [engine["path"], "run", "--rm", "--name", name,
                     "--user", f"{os.getuid()}:{os.getgid()}",
                     "-v", f"{staging}:{BUILD_MOUNT}",
                     self.source.image, "sh", "-c", script]
-        return [engine.path, "exec", "--cleanenv", "-B", f"{staging}:{BUILD_MOUNT}",
+        return [engine["path"], "exec", "--cleanenv", "-B", f"{staging}:{BUILD_MOUNT}",
                 f"docker://{self.source.image}", "sh", "-c", script]
 
     def _build(self, dest: Path, staging: Path) -> None:
@@ -376,10 +439,11 @@ class Download:
             proc = subprocess.Popen(self._build_command(staging, name), stdin=subprocess.DEVNULL,
                                     stdout=handle, stderr=subprocess.STDOUT)
             while proc.poll() is None:
-                if self._cancel.is_set():
+                if self._cancelled():
                     self._stop_build(proc, name)
                     return
                 self.done = _size_of(staging / "out")
+                self._publish()
                 time.sleep(BUILD_POLL)
         if proc.returncode != 0:
             said = [line for line in log.read_text(errors="replace").splitlines() if line.strip()]
@@ -395,8 +459,8 @@ class Download:
     def _stop_build(self, proc: subprocess.Popen, name: str) -> None:
         """Take the container down with the client: killing docker's client
         alone leaves the container running."""
-        if _engine().profile == "docker":
-            subprocess.run([_engine().path, "rm", "-f", name], capture_output=True,
+        if self.engine["profile"] == "docker":
+            subprocess.run([self.engine["path"], "rm", "-f", name], capture_output=True,
                            timeout=60, check=False)
         proc.terminate()
         try:
@@ -417,6 +481,7 @@ class Download:
             return
 
         self.state = UNPACKING
+        self._publish(force=True)
         if staging.exists():
             shutil.rmtree(staging)
         staging.mkdir(parents=True)
@@ -480,16 +545,146 @@ def _size_of(folder: Path) -> int:
     return total
 
 
-# What is being fetched right now, by database. Not a record of what has been
-# fetched: that is the file on disk, and asking whether a database is there is
-# asking the filesystem — the same question timon asks about one the user
-# installed by hand.
-DOWNLOADS: dict[str, Download] = {}
+# ── records: what any timon can see of a download ───────────────────────────
+#
+# One file per database, rewritten whole by the worker as it goes, so reading
+# one never sees half of it. The last download of a database stays until the
+# next replaces it: that is how a page notices one ended (dbSettled), and one
+# file per database is all it ever holds.
+
+def records() -> Path:
+    return state_root() / "downloads"
+
+
+def _record(db: str) -> Path:
+    return records() / f"{db}.json"
+
+
+def _flag(db: str) -> Path:
+    """Left by whoever presses stop; read by the worker between chunks."""
+    return records() / f"{db}.cancel"
+
+
+def _log(db: str) -> Path:
+    """What the worker printed — a traceback, if it died of one."""
+    return records() / f"{db}.log"
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(path)
+
+
+class Tracked:
+    """A download as a record says it is: in this process or any other.
+
+    What everything outside the worker holds. The same facts as a
+    ``Download`` and the same ``snapshot``, so the presenter cannot tell
+    whose it is — which is the point.
+    """
+
+    def __init__(self, data: dict):
+        self.data = data
+        self.db = data.get("db", "")
+        self.state = data.get("state", FAILED)
+        self.done = data.get("done", 0)
+        self.total = data.get("total", 0)
+        self.error = data.get("error", "")
+        self.path = data.get("path", "")
+        self.label = data.get("label", "")
+        self.variant = data.get("variant", "")
+
+    @property
+    def running(self) -> bool:
+        return self.state in LIVE_STATES
+
+    def snapshot(self) -> dict:
+        return {key: self.data.get(key) for key in
+                ("db", "variant", "label", "url", "done", "total", "path", "error")} \
+            | {"state": self.state, "running": self.running}
+
+    def cancel(self) -> bool:
+        """Leave the flag. Only while bytes arrive: unpacking is one call
+        into tarfile with no way in, and the short half of a long job."""
+        if self.state != DOWNLOADING:
+            return False
+        flag = _flag(self.db)
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        flag.touch()
+        return True
+
+    def wait(self, timeout: float | None = None, poll: float = 0.05) -> Tracked:
+        """Until it is over — for the tests, and for nothing else."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        now = self
+        while now.running and (deadline is None or time.monotonic() < deadline):
+            time.sleep(poll)
+            now = current(self.db) or now
+            self.__init__(now.data)
+        return self
+
+
+def _worker_gone(data: dict) -> bool:
+    """Whether the process the record names is no longer the one that wrote it."""
+    if not data.get("pid"):
+        return False
+    entry = live.Live(exp_id="", pid=data["pid"], out_dir="",
+                      proc_start=data.get("proc_start", ""))
+    return not live.alive(entry)
+
+
+def current(db: str) -> Tracked | None:
+    """The last download of this database on this machine, going or over.
+
+    A record still saying it is arriving whose worker is gone was not
+    finished by anyone, so it is closed off here, once, the first time
+    anything looks: stopped if someone asked it to stop, failed otherwise,
+    with the last thing the worker printed.
+    """
+    try:
+        data = json.loads(_record(db).read_text())
+    except (OSError, ValueError):
+        return None
+    if data.get("state") in LIVE_STATES and _worker_gone(data):
+        if _flag(db).exists():
+            data.update(state=CANCELLED)
+        else:
+            said = ""
+            try:
+                lines = [ln for ln in _log(db).read_text(errors="replace").splitlines()
+                         if ln.strip()]
+                said = lines[-1].strip() if lines else ""
+            except OSError:
+                pass
+            data.update(state=FAILED,
+                        error="the download stopped before it finished"
+                              + (f": {said}" if said else ""))
+        _write(_record(db), data)
+    return Tracked(data)
+
+
+# ── starting one ─────────────────────────────────────────────────────────────
+
 _LOCK = threading.Lock()
 
+# Imported by name rather than run with -m: the package imports this module
+# first, and runpy would warn about the second copy into the worker's log.
+WORKER = ("import sys; from timon.app.model.downloads import _main; "
+          "sys.exit(_main(sys.argv[1:]))")
 
-def start(db: str, variant: str | None = None) -> Download:
-    """Begin fetching one database, or say why not.
+
+def _spec(src: Source, engine: dict) -> str:
+    """Everything the worker needs, decided here: which build, from where,
+    and in which engine. The worker reads no configuration of its own, so it
+    does exactly what the timon that launched it checked it could do."""
+    return json.dumps({"source": dataclasses.asdict(src), "engine": engine,
+                       "poll": BUILD_POLL})
+
+
+def start(db: str, variant: str | None = None) -> Tracked:
+    """Begin fetching one database in a process of its own, or say why not.
 
     One at a time per database, and never over something already installed:
     the second is the important one, because the thing being replaced may be
@@ -501,34 +696,51 @@ def start(db: str, variant: str | None = None) -> Download:
         reason = refusal(db, variant)
         if reason:
             raise DownloadError(reason)
-        download = Download(source(db, variant))
-        DOWNLOADS[db] = download
-
-    download.start()
-    return download
+        src = source(db, variant)
+        download = Download(src)
+        records().mkdir(parents=True, exist_ok=True)
+        _flag(db).unlink(missing_ok=True)
+        _record(db).unlink(missing_ok=True)
+        with open(_log(db), "wb") as log:
+            # A session of its own, as nextflow gets: neither Ctrl-C in the
+            # terminal nor the server exiting reaches it.
+            proc = subprocess.Popen(
+                [sys.executable, "-c", WORKER, _spec(src, download.engine)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True)
+        first = {**download.snapshot(), "pid": proc.pid,
+                 "proc_start": live.process_start(proc.pid)}
+        # Created only if the worker has not written its own already: a
+        # small file can be fetched before this line is reached, and its
+        # "done" must not be overwritten with a "downloading" nobody ends.
+        try:
+            fd = os.open(_record(db), os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "w") as out:
+                out.write(json.dumps(first))
+    return current(db) or Tracked(first)
 
 
 def install(dbs: list[str] | None = None,
-            choices: dict[str, str] | None = None) -> list[Download]:
+            choices: dict[str, str] | None = None) -> list[Tracked]:
     """Fetch every one of ``dbs`` that is missing and can be fetched.
 
-    What the install button asks for: the bundle by default
-    (``config.DATABASE_BUNDLE``). Ones already there, or already arriving,
-    are passed over rather than refused — pressing it again after one
-    download failed should fetch that one and leave the rest alone. Refused
-    only when there was nothing at all it could start, with the reason for
-    each.
+    The bundle (``config.DATABASE_BUNDLE``) when none are named. Ones
+    already there, or already arriving, are passed over rather than refused.
+    Refused only when there was nothing at all it could start, with the
+    reason for each.
 
     ``choices`` is which build to take for a database published in more than
-    one, by database. A database missing from it takes the declared default,
-    which is what the button does for a user who never opened the choice.
+    one, by database. A database missing from it takes the declared default.
     """
     wanted = DATABASE_BUNDLE if dbs is None else dbs
     choices = choices or {}
     started, reasons = [], []
     for db in wanted:
         reference = REFERENCE_DATA.get(db)
-        going = DOWNLOADS.get(db)
+        going = current(db)
         if (reference is not None and reference.present()) or (going and going.running):
             continue
         try:
@@ -544,34 +756,47 @@ def bundle_missing() -> list[str]:
     """The databases of the bundle that are not on this machine.
 
     Machine-wide rather than per run: the bundle is installed once, for every
-    run after, so whether the button still has anything to do does not
-    depend on which pipeline is picked.
+    run after, whichever pipeline is picked.
     """
     return [db for db in DATABASE_BUNDLE if not REFERENCE_DATA[db].present()]
 
 
-def current(db: str) -> Download | None:
-    """The last download of this database in this process, going or over."""
-    return DOWNLOADS.get(db)
+def _all() -> list[Tracked]:
+    if not records().is_dir():
+        return []
+    found = (current(path.stem) for path in sorted(records().glob("*.json")))
+    return [one for one in found if one is not None]
 
 
 def cancel(db: str | None = None) -> bool:
     """Stop the download of one database, or of every one. False if nothing was.
 
-    Only while it is still arriving. Unpacking is a single call into tarfile
-    with no way in, and it is the short half of a long job — stopping there
-    would mean claiming something timon cannot do.
+    Whoever started it: the flag is read by the worker, not by a timon.
     """
     stopped = False
-    for key, download in DOWNLOADS.items():
-        if db is not None and key != db:
+    for download in _all():
+        if db is not None and download.db != db:
             continue
-        if download.state == DOWNLOADING:
-            download.cancel()
-            stopped = True
+        stopped = download.cancel() or stopped
     return stopped
 
 
 def busy() -> bool:
     """Whether anything is being fetched — what tells the page to keep asking."""
-    return any(download.running for download in DOWNLOADS.values())
+    return any(download.running for download in _all())
+
+
+# ── the worker ───────────────────────────────────────────────────────────────
+
+def _main(argv: list[str]) -> int:
+    """What ``start`` launches: one download, its record kept as it goes."""
+    global BUILD_POLL
+    spec = json.loads(argv[0])
+    src = Source(**{**spec["source"], "command": tuple(spec["source"]["command"])})
+    BUILD_POLL = spec.get("poll", BUILD_POLL)
+    download = Download(src, engine=spec.get("engine") or {}, record=_record(src.db))
+    download.proc_start = live.process_start(os.getpid())
+    download._publish(force=True)
+    download._run()
+    return 0 if download.state == DONE else 1
+

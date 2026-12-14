@@ -25,7 +25,7 @@ from . import params as P
 from . import validation
 from .history import RunUnavailable
 from .nextflow import WorkflowError, build_test_command, can_resume
-from .samples import BadSheet, detect_samples_files, read_sheet
+from .samples import BadSheet, read_sheet, scan, thin
 
 # No pipeline is chosen for the user: a fresh page asks for one, and until
 # it is answered there is no form, no sheet and no database to describe.
@@ -67,6 +67,7 @@ class Experiment:
     def reset(self) -> None:
         """Back to a fresh run, taking the sample sheet on disk with it."""
         self._discard_samplesheet()
+        self.thin_samples: dict[str, int] = {}
         self.exp_id = ""
         self.samplesheet = ""
         self.pipeline_id = ""
@@ -458,6 +459,7 @@ class Experiment:
         A pinned run's rows are the ones it ran over, and are handed back as
         they are.
         """
+        self.thin_samples = {}
         if self.pinned:
             return [dict(row) for row in self.samples]
         if not self.chosen:
@@ -466,15 +468,17 @@ class Experiment:
         # A folder is one value only to a pipeline that gathers one; to the
         # rest, a chunked sample is a list the save says to concatenate.
         kind = validation.column_rule(pipe, pipe["file_column"]).get("path")
-        found = detect_samples_files(folder or self.input_folder,
-                                     folders_ok=kind in ("dir", "any"))
+        found = scan(folder or self.input_folder, folders_ok=kind in ("dir", "any"))
         rows = []
-        for name, path in found.items():
+        for sample in found:
             row = {c: "" for c in pipe["columns"]}
-            row[pipe["columns"][0]] = name
-            row[pipe["file_column"]] = path
+            row[pipe["columns"][0]] = sample.name
+            row[pipe["file_column"]] = sample.value
             rows.append(row)
         self.samples = rows
+        # Kept with the rows it is about, and only until the next scan: it is
+        # a remark on what was found, not part of the sheet.
+        self.thin_samples = thin(found)
         return rows
 
     def import_sheet(self, data: bytes) -> tuple[list[dict], list[str]]:
